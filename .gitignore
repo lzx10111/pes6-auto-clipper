@@ -1,0 +1,11 @@
+# External Lazarus bridge and local environment files
+/shim/
+.luarc.json
+lua53.dll
+LuaRunner.exe
+
+# Generated outputs and local editor files
+*.csv
+*_history.lua
+*.zip
+.vscode/
