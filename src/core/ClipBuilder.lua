@@ -39,6 +39,25 @@ local function normalizeHalf(period)
     return normalized
 end
 
+---Returns true when the goal matches config.preferredTeam (empty string includes all teams).
+---@param entry ClipMetadataData
+---@param preferredTeam? string
+---@return boolean
+local function matchesPreferredTeam(entry, preferredTeam)
+    if type(preferredTeam) ~= "string" then
+        return true
+    end
+
+    local filter = preferredTeam:match("^%s*(.-)%s*$"):lower()
+    if filter == "" or filter == "all" then
+        return true
+    end
+
+    local side = (entry.teamSide or ""):lower()
+    local name = (entry.teamName or ""):lower()
+    return side == filter or name == filter
+end
+
 ---Builds all goal clip segments from ClipMetadata.history using ClipConfig rules.
 ---@param history ClipMetadataData[]
 ---@param config ClipConfigData
@@ -61,87 +80,89 @@ function ClipBuilder:buildGoalClips(history, config)
                 awayGoals = awayGoals + 1
             end
 
-            local scoreTag = string.format("[%d-%d]", homeGoals, awayGoals)
-            local goalHalf = normalizeHalf(entry.matchPeriod)
+            if matchesPreferredTeam(entry, config.preferredTeam) then
+                local scoreTag = string.format("[%d-%d]", homeGoals, awayGoals)
+                local goalHalf = normalizeHalf(entry.matchPeriod)
 
-            -- 1. Walk backward to find N prior opponent possessions (recovery point)
-            local startIndex = i
-            local opponentTouchesFound = 0
-            local detectedSetPiece = nil
+                -- 1. Walk backward to find N prior opponent possessions (recovery point)
+                local startIndex = i
+                local opponentTouchesFound = 0
+                local detectedSetPiece = nil
 
-            for j = i - 1, 1, -1 do
-                local prev = history[j]
-                -- Stop walking back if we crossed into a previous half/period
-                if normalizeHalf(prev.matchPeriod) ~= goalHalf then
-                    break
-                end
-
-                startIndex = j
-
-                if SET_PIECE_TYPES[prev.playType] and not detectedSetPiece then
-                    detectedSetPiece = prev.playType
-                end
-
-                if prev.teamSide ~= "N/A" and prev.teamSide ~= scoringSide then
-                    opponentTouchesFound = opponentTouchesFound + 1
-                    if opponentTouchesFound >= config.opponentPossessionsBeforeGoal then
+                for j = i - 1, 1, -1 do
+                    local prev = history[j]
+                    -- Stop walking back if we crossed into a previous half/period
+                    if normalizeHalf(prev.matchPeriod) ~= goalHalf then
                         break
                     end
-                end
-            end
 
-            -- 2. Walk forward to find clip end (Replay Save Menu or Kick-Off)
-            local endSec = entry.recordingSec + (config.includeReplaySaveMenu and 18.0 or 4.0)
-            local replayEndSec = nil
-            local kickOffEndSec = nil
+                    startIndex = j
 
-            for k = i + 1, #history do
-                local nextEntry = history[k]
-                if nextEntry.recordingSec > entry.recordingSec then
-                    if nextEntry.playType == "Replay" and not replayEndSec then
-                        replayEndSec = nextEntry.recordingSec
-                    elseif nextEntry.playType ~= "Replay" then
-                        kickOffEndSec = nextEntry.recordingSec
-                        break
+                    if SET_PIECE_TYPES[prev.playType] and not detectedSetPiece then
+                        detectedSetPiece = prev.playType
+                    end
+
+                    if prev.teamSide ~= "N/A" and prev.teamSide ~= scoringSide then
+                        opponentTouchesFound = opponentTouchesFound + 1
+                        if opponentTouchesFound >= config.opponentPossessionsBeforeGoal then
+                            break
+                        end
                     end
                 end
-            end
 
-            if config.includeReplaySaveMenu then
-                if kickOffEndSec then endSec = kickOffEndSec end
-            else
-                if replayEndSec then
-                    endSec = replayEndSec
-                elseif kickOffEndSec then
-                    endSec = kickOffEndSec
+                -- 2. Walk forward to find clip end (Replay Save Menu or Kick-Off)
+                local endSec = entry.recordingSec + (config.includeReplaySaveMenu and 18.0 or 4.0)
+                local replayEndSec = nil
+                local kickOffEndSec = nil
+
+                for k = i + 1, #history do
+                    local nextEntry = history[k]
+                    if nextEntry.recordingSec > entry.recordingSec then
+                        if nextEntry.playType == "Replay" and not replayEndSec then
+                            replayEndSec = nextEntry.recordingSec
+                        elseif nextEntry.playType ~= "Replay" then
+                            kickOffEndSec = nextEntry.recordingSec
+                            break
+                        end
+                    end
                 end
+
+                if config.includeReplaySaveMenu then
+                    if kickOffEndSec then endSec = kickOffEndSec end
+                else
+                    if replayEndSec then
+                        endSec = replayEndSec
+                    elseif kickOffEndSec then
+                        endSec = kickOffEndSec
+                    end
+                end
+
+                -- 3. Apply configurable padding (clamped >= 0)
+                local rawStart = history[startIndex].recordingSec or entry.recordingSec
+                local finalStart = math.max(0.0, rawStart - config.prePaddingSec)
+                local finalEnd = math.max(finalStart + 0.5, endSec + config.postPaddingSec)
+
+                -- 4. Build descriptive clip label with set-piece, scorer, team, and live score
+                local setPieceTag = detectedSetPiece and ("[" .. detectedSetPiece .. "] ") or ""
+                local hasScorer = entry.playerName and entry.playerName ~= "Unknown" and entry.playerName ~= "Undefined"
+                local scorerPart = hasScorer and (" " .. entry.playerName) or ""
+
+                local rawLabel = string.format(
+                    "%s %s - %sGoal%s (%s) %s",
+                    entry.matchPeriod,
+                    entry.matchTime,
+                    setPieceTag,
+                    scorerPart,
+                    entry.teamName,
+                    scoreTag
+                )
+
+                table.insert(segments, {
+                    startSec = finalStart,
+                    endSec = finalEnd,
+                    label = sanitizeLabel(rawLabel)
+                })
             end
-
-            -- 3. Apply configurable padding (clamped >= 0)
-            local rawStart = history[startIndex].recordingSec or entry.recordingSec
-            local finalStart = math.max(0.0, rawStart - config.prePaddingSec)
-            local finalEnd = math.max(finalStart + 0.5, endSec + config.postPaddingSec)
-
-            -- 4. Build descriptive clip label with set-piece, scorer, team, and live score
-            local setPieceTag = detectedSetPiece and ("[" .. detectedSetPiece .. "] ") or ""
-            local hasScorer = entry.playerName and entry.playerName ~= "Unknown" and entry.playerName ~= "Undefined"
-            local scorerPart = hasScorer and (" " .. entry.playerName) or ""
-
-            local rawLabel = string.format(
-                "%s %s - %sGoal%s (%s) %s",
-                entry.matchPeriod,
-                entry.matchTime,
-                setPieceTag,
-                scorerPart,
-                entry.teamName,
-                scoreTag
-            )
-
-            table.insert(segments, {
-                startSec = finalStart,
-                endSec = finalEnd,
-                label = sanitizeLabel(rawLabel)
-            })
         end
     end
 

@@ -1,9 +1,11 @@
 ---@diagnostic disable: duplicate-doc-alias
 
 local ClipMetadata = require("ClipMetadata")
+local ClipConfigStorage = require("ClipConfigStorage")
+local ClipFileHelper = require("ClipFileHelper")
 local ClipConfig = require("ClipConfig")
 local ClipBuilder = require("ClipBuilder")
-local MatchMemoryReader = require("MatchMemoryReader")
+local RecordingSync = require("RecordingSync")
 
 ---@alias CommandContext { console: Console, commands: ConsoleCommands }
 
@@ -19,15 +21,23 @@ AutoClipperCommands.rec = {
         local mode = (type(action) == "string") and string.lower(action:match("^%s*(.-)%s*$")) or ""
 
         if mode == "start" then
-            MatchMemoryReader:startRecording()
-            ctx.console.system("Recording sync started at 00:00.000.", "rec")
+            if RecordingSync.isRecording then
+                ctx.console.system("Recording sync is already active.", "rec")
+            else
+                RecordingSync:start()
+            end
         elseif mode == "stop" then
-            MatchMemoryReader:stopRecording()
-            ctx.console.system("Recording sync stopped.", "rec")
+            if not RecordingSync.isRecording then
+                ctx.console.system("Recording sync is already stopped.", "rec")
+            else
+                RecordingSync:stop()
+            end
         else
-            MatchMemoryReader:toggleRecording()
-            local stateStr = MatchMemoryReader.isRecording and "STARTED (00:00.000)" or "STOPPED"
-            ctx.console.system("Recording sync " .. stateStr .. ".", "rec")
+            if RecordingSync.isRecording then
+                RecordingSync:stop()
+            else
+                RecordingSync:start()
+            end
         end
     end
 }
@@ -82,18 +92,26 @@ AutoClipperCommands.config = {
     desc = "Views current clip settings or updates a specific setting.",
     ---@param ctx CommandContext
     ---@param key? string
-    ---@param value? string
-    handler = function(ctx, key, value)
+    ---@param ... string
+    handler = function(ctx, key, ...)
         local rawArg = (type(key) == "string") and key:match("^%s*(.-)%s*$") or ""
         local parsedKey = rawArg
-        local parsedValStr = (type(value) == "string") and value:match("^%s*(.-)%s*$") or ""
 
-        -- If ConsoleCommands passed everything in one string (e.g. "includeReplaySaveMenu false"), split it here
+        local extraArgs = {}
+        for i = 1, select("#", ...) do
+            local part = select(i, ...)
+            if part ~= nil and tostring(part) ~= "" then
+                table.insert(extraArgs, tostring(part))
+            end
+        end
+        local parsedValStr = table.concat(extraArgs, " "):match("^%s*(.-)%s*$") or ""
+
+        -- If ConsoleCommands passed everything in one string (e.g. "preferredTeam Real Madrid"), split it here
         if parsedValStr == "" and rawArg:find("%s+") then
             local k, v = rawArg:match("^(%S+)%s+(.+)$")
             if k and v then
                 parsedKey = k
-                parsedValStr = v
+                parsedValStr = v:match("^%s*(.-)%s*$") or ""
             end
         end
 
@@ -115,6 +133,12 @@ AutoClipperCommands.config = {
             return
         end
 
+        -- Strip surrounding quotes so "" or "Real Madrid" store cleanly
+        local unquoted = parsedValStr:match('^"(.*)"$') or parsedValStr:match("^'(.*)'$")
+        if unquoted ~= nil then
+            parsedValStr = unquoted:match("^%s*(.-)%s*$") or ""
+        end
+
         -- Auto-cast value to match existing field type
         local currentType = type(ClipConfig.data[parsedKey])
         local finalValue = nil
@@ -133,6 +157,11 @@ AutoClipperCommands.config = {
         end
 
         ClipConfig:update({ [parsedKey] = finalValue })
+        local savedOk, saveMsg = ClipConfigStorage:save()
+        if not savedOk then
+            ctx.console.error(saveMsg)
+        end
+
         ctx.console.system(string.format("Updated %s = %s", parsedKey, tostring(ClipConfig.data[parsedKey])), "config")
     end
 }
@@ -206,37 +235,37 @@ AutoClipperCommands.padclip = {
     usage = "/padclip <goalIndex> <extraPreSec> [extraPostSec] [filename]",
     desc = "Adjusts pre/post seconds for a specific clip in the last exported CSV without altering history.",
     ---@param ctx CommandContext
-    ---@param arg1? string
-    ---@param arg2? string
-    ---@param arg3? string
-    ---@param arg4? string
-    handler = function(ctx, arg1, arg2, arg3, arg4)
-        local idxStr, preStr, postStr, customFile = arg1, arg2, arg3, arg4
-        if type(arg1) == "string" and (not arg2 or arg2 == "") then
-            local parts = {}
-            for word in arg1:gmatch("%S+") do
-                table.insert(parts, word)
+    ---@param ... string
+    handler = function(ctx, ...)
+        local tokens = {}
+        for i = 1, select("#", ...) do
+            local arg = select(i, ...)
+            if type(arg) == "string" then
+                for word in arg:gmatch("%S+") do
+                    table.insert(tokens, word)
+                end
             end
-            idxStr, preStr, postStr, customFile = parts[1], parts[2], parts[3], parts[4]
         end
 
-        local targetRow = tonumber(idxStr)
-        local extraPre = tonumber(preStr)
-        local extraPost = tonumber(postStr) or 0
+        local targetRow = tonumber(tokens[1])
+        local extraPre = tonumber(tokens[2])
+        local extraPost = tonumber(tokens[3]) or 0
+        local customFile = (#tokens >= 4) and table.concat(tokens, " ", 4) or ""
+        customFile = customFile:match('^"(.*)"$') or customFile:match("^'(.*)'$") or customFile
 
         if not targetRow or not extraPre then
             ctx.console.error("Usage: /padclip <goalIndex> <extraPreSec> [extraPostSec] [filename]")
             return
         end
 
-        local csvPath = (ClipConfig.lastExportedPath ~= "")
-            and ClipConfig.lastExportedPath
-            or ClipConfig:getFullOutputPath()
-
-        if customFile and customFile ~= "" then
-            local dir = ClipConfig.data.outputDir:gsub("[\\/]+$", "")
+        local csvPath
+        if customFile ~= "" then
             local name = customFile:match("%.csv$") and customFile or (customFile .. ".csv")
-            csvPath = dir .. "\\" .. name
+            csvPath = ClipFileHelper:buildFullPath(name)
+        else
+            csvPath = (ClipConfig.lastExportedPath and ClipConfig.lastExportedPath ~= "")
+                and ClipConfig.lastExportedPath
+                or ClipFileHelper:buildFullPath()
         end
 
         local file = io.open(csvPath, "r")

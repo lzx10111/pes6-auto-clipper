@@ -1,6 +1,7 @@
 local LEF = require("lua-engine-form")
 local ExternalProcessReader = require("ExternalProcessReader")
 local ClipLogger = require("ClipLogger")
+local ClipConfigStorage = require("ClipConfigStorage")
 local ClipMetadata = require("ClipMetadata")
 local MatchMemoryReader = require("MatchMemoryReader")
 local AutoClipperCommands = require("AutoClipperCommands")
@@ -11,6 +12,8 @@ local AutoClipperEvents = {}
 ---@param fm FormManager
 function AutoClipperEvents:onReady(fm)
     ClipLogger.init(fm.states.console)
+    ClipConfigStorage:init("config.lua")
+    ClipConfigStorage:load()
     MatchMemoryReader:init(fm.states.gameApi, fm.states.console)
 end
 

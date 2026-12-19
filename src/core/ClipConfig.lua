@@ -6,6 +6,7 @@
 ---@field opponentPossessionsBeforeGoal integer Number of prior opponent touches to include before recovery
 ---@field prePaddingSec number Extra seconds added before the start of the clip
 ---@field postPaddingSec number Extra seconds added at the end of the clip
+---@field preferredTeam string Export only goal clips for this team side ("Home"/"Away") or team name ("" = all)
 ---@field outputDir string Directory path where CSV and history files will be saved
 ---@field fileName string Fallback CSV filename
 ---@field historyFileName string Fallback history Lua filename
@@ -27,6 +28,7 @@ local ClipConfig = {
         opponentPossessionsBeforeGoal = 2,
         prePaddingSec = 1.0,
         postPaddingSec = 0,
+        preferredTeam = "",
         outputDir = os.getenv("TEMP") or "C:\\Temp",
         fileName = "pes6_autoclipper_losslesscut.csv",
         historyFileName = "pes6_autoclipper_history.lua",

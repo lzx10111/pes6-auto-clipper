@@ -5,7 +5,9 @@ lua53.dll
 LuaRunner.exe
 
 # Generated outputs and local editor files
+config.lua
 *.csv
 *_history.lua
 *.zip
 .vscode/
+release/

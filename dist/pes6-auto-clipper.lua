@@ -191,6 +191,7 @@ local ClipConfig = (function()
 ---@field opponentPossessionsBeforeGoal integer Number of prior opponent touches to include before recovery
 ---@field prePaddingSec number Extra seconds added before the start of the clip
 ---@field postPaddingSec number Extra seconds added at the end of the clip
+---@field preferredTeam string Export only goal clips for this team side ("Home"/"Away") or team name ("" = all)
 ---@field outputDir string Directory path where CSV and history files will be saved
 ---@field fileName string Fallback CSV filename
 ---@field historyFileName string Fallback history Lua filename
@@ -212,6 +213,7 @@ local ClipConfig = {
         opponentPossessionsBeforeGoal = 2,
         prePaddingSec = 1.0,
         postPaddingSec = 0,
+        preferredTeam = "",
         outputDir = os.getenv("TEMP") or "C:\\Temp",
         fileName = "pes6_autoclipper_losslesscut.csv",
         historyFileName = "pes6_autoclipper_history.lua",
@@ -313,6 +315,81 @@ function ClipLogger.error(message)
 end
 
 return ClipLogger
+end)()
+
+local ClipConfigStorage = (function()
+---@diagnostic disable: duplicate-doc-field
+
+local ClipConfig = ClipConfig
+
+---@class ClipConfigStorage
+---@field filePath string
+local ClipConfigStorage = {
+    filePath = "config.lua"
+}
+
+---Serializes a primitive config value as valid Lua literal syntax.
+---@param value any
+---@return string
+local function serializeValue(value)
+    local valueType = type(value)
+    if valueType == "boolean" or valueType == "number" then
+        return tostring(value)
+    end
+    return string.format("%q", tostring(value))
+end
+
+---Sets the config file path (defaults to "config.lua" next to LuaRunner.exe / main.lua).
+---@param customPath? string
+function ClipConfigStorage:init(customPath)
+    if type(customPath) == "string" and customPath ~= "" then
+        self.filePath = customPath
+    end
+end
+
+---Loads saved settings into ClipConfig if config.lua exists; otherwise keeps defaults.
+---@return boolean loaded, string message
+function ClipConfigStorage:load()
+    local chunk, loadErr = loadfile(self.filePath)
+    if not chunk then
+        -- File does not exist yet (or cannot be read): keep ClipConfig defaults silently
+        return false, tostring(loadErr)
+    end
+
+    local ok, savedData = pcall(chunk)
+    if not ok or type(savedData) ~= "table" then
+        return false, "Invalid config file format: " .. tostring(savedData)
+    end
+
+    ClipConfig:update(savedData)
+    return true, self.filePath
+end
+
+---Writes current ClipConfig.data keys sorted alphabetically to config.lua.
+---@return boolean success, string resultMessage
+function ClipConfigStorage:save()
+    local file, err = io.open(self.filePath, "w")
+    if not file then
+        return false, "Failed to write config file: " .. tostring(err)
+    end
+
+    local keys = {}
+    for k in pairs(ClipConfig.data) do
+        table.insert(keys, k)
+    end
+    table.sort(keys)
+
+    file:write("return {\n")
+    for _, k in ipairs(keys) do
+        file:write(string.format("    %s = %s,\n", k, serializeValue(ClipConfig.data[k])))
+    end
+    file:write("}\n")
+    file:close()
+
+    return true, self.filePath
+end
+
+return ClipConfigStorage
 end)()
 
 local ClipMetadata = (function()
@@ -576,6 +653,25 @@ local function normalizeHalf(period)
     return normalized
 end
 
+---Returns true when the goal matches config.preferredTeam (empty string includes all teams).
+---@param entry ClipMetadataData
+---@param preferredTeam? string
+---@return boolean
+local function matchesPreferredTeam(entry, preferredTeam)
+    if type(preferredTeam) ~= "string" then
+        return true
+    end
+
+    local filter = preferredTeam:match("^%s*(.-)%s*$"):lower()
+    if filter == "" or filter == "all" then
+        return true
+    end
+
+    local side = (entry.teamSide or ""):lower()
+    local name = (entry.teamName or ""):lower()
+    return side == filter or name == filter
+end
+
 ---Builds all goal clip segments from ClipMetadata.history using ClipConfig rules.
 ---@param history ClipMetadataData[]
 ---@param config ClipConfigData
@@ -598,87 +694,89 @@ function ClipBuilder:buildGoalClips(history, config)
                 awayGoals = awayGoals + 1
             end
 
-            local scoreTag = string.format("[%d-%d]", homeGoals, awayGoals)
-            local goalHalf = normalizeHalf(entry.matchPeriod)
+            if matchesPreferredTeam(entry, config.preferredTeam) then
+                local scoreTag = string.format("[%d-%d]", homeGoals, awayGoals)
+                local goalHalf = normalizeHalf(entry.matchPeriod)
 
-            -- 1. Walk backward to find N prior opponent possessions (recovery point)
-            local startIndex = i
-            local opponentTouchesFound = 0
-            local detectedSetPiece = nil
+                -- 1. Walk backward to find N prior opponent possessions (recovery point)
+                local startIndex = i
+                local opponentTouchesFound = 0
+                local detectedSetPiece = nil
 
-            for j = i - 1, 1, -1 do
-                local prev = history[j]
-                -- Stop walking back if we crossed into a previous half/period
-                if normalizeHalf(prev.matchPeriod) ~= goalHalf then
-                    break
-                end
-
-                startIndex = j
-
-                if SET_PIECE_TYPES[prev.playType] and not detectedSetPiece then
-                    detectedSetPiece = prev.playType
-                end
-
-                if prev.teamSide ~= "N/A" and prev.teamSide ~= scoringSide then
-                    opponentTouchesFound = opponentTouchesFound + 1
-                    if opponentTouchesFound >= config.opponentPossessionsBeforeGoal then
+                for j = i - 1, 1, -1 do
+                    local prev = history[j]
+                    -- Stop walking back if we crossed into a previous half/period
+                    if normalizeHalf(prev.matchPeriod) ~= goalHalf then
                         break
                     end
-                end
-            end
 
-            -- 2. Walk forward to find clip end (Replay Save Menu or Kick-Off)
-            local endSec = entry.recordingSec + (config.includeReplaySaveMenu and 18.0 or 4.0)
-            local replayEndSec = nil
-            local kickOffEndSec = nil
+                    startIndex = j
 
-            for k = i + 1, #history do
-                local nextEntry = history[k]
-                if nextEntry.recordingSec > entry.recordingSec then
-                    if nextEntry.playType == "Replay" and not replayEndSec then
-                        replayEndSec = nextEntry.recordingSec
-                    elseif nextEntry.playType ~= "Replay" then
-                        kickOffEndSec = nextEntry.recordingSec
-                        break
+                    if SET_PIECE_TYPES[prev.playType] and not detectedSetPiece then
+                        detectedSetPiece = prev.playType
+                    end
+
+                    if prev.teamSide ~= "N/A" and prev.teamSide ~= scoringSide then
+                        opponentTouchesFound = opponentTouchesFound + 1
+                        if opponentTouchesFound >= config.opponentPossessionsBeforeGoal then
+                            break
+                        end
                     end
                 end
-            end
 
-            if config.includeReplaySaveMenu then
-                if kickOffEndSec then endSec = kickOffEndSec end
-            else
-                if replayEndSec then
-                    endSec = replayEndSec
-                elseif kickOffEndSec then
-                    endSec = kickOffEndSec
+                -- 2. Walk forward to find clip end (Replay Save Menu or Kick-Off)
+                local endSec = entry.recordingSec + (config.includeReplaySaveMenu and 18.0 or 4.0)
+                local replayEndSec = nil
+                local kickOffEndSec = nil
+
+                for k = i + 1, #history do
+                    local nextEntry = history[k]
+                    if nextEntry.recordingSec > entry.recordingSec then
+                        if nextEntry.playType == "Replay" and not replayEndSec then
+                            replayEndSec = nextEntry.recordingSec
+                        elseif nextEntry.playType ~= "Replay" then
+                            kickOffEndSec = nextEntry.recordingSec
+                            break
+                        end
+                    end
                 end
+
+                if config.includeReplaySaveMenu then
+                    if kickOffEndSec then endSec = kickOffEndSec end
+                else
+                    if replayEndSec then
+                        endSec = replayEndSec
+                    elseif kickOffEndSec then
+                        endSec = kickOffEndSec
+                    end
+                end
+
+                -- 3. Apply configurable padding (clamped >= 0)
+                local rawStart = history[startIndex].recordingSec or entry.recordingSec
+                local finalStart = math.max(0.0, rawStart - config.prePaddingSec)
+                local finalEnd = math.max(finalStart + 0.5, endSec + config.postPaddingSec)
+
+                -- 4. Build descriptive clip label with set-piece, scorer, team, and live score
+                local setPieceTag = detectedSetPiece and ("[" .. detectedSetPiece .. "] ") or ""
+                local hasScorer = entry.playerName and entry.playerName ~= "Unknown" and entry.playerName ~= "Undefined"
+                local scorerPart = hasScorer and (" " .. entry.playerName) or ""
+
+                local rawLabel = string.format(
+                    "%s %s - %sGoal%s (%s) %s",
+                    entry.matchPeriod,
+                    entry.matchTime,
+                    setPieceTag,
+                    scorerPart,
+                    entry.teamName,
+                    scoreTag
+                )
+
+                table.insert(segments, {
+                    startSec = finalStart,
+                    endSec = finalEnd,
+                    label = sanitizeLabel(rawLabel)
+                })
             end
-
-            -- 3. Apply configurable padding (clamped >= 0)
-            local rawStart = history[startIndex].recordingSec or entry.recordingSec
-            local finalStart = math.max(0.0, rawStart - config.prePaddingSec)
-            local finalEnd = math.max(finalStart + 0.5, endSec + config.postPaddingSec)
-
-            -- 4. Build descriptive clip label with set-piece, scorer, team, and live score
-            local setPieceTag = detectedSetPiece and ("[" .. detectedSetPiece .. "] ") or ""
-            local hasScorer = entry.playerName and entry.playerName ~= "Unknown" and entry.playerName ~= "Undefined"
-            local scorerPart = hasScorer and (" " .. entry.playerName) or ""
-
-            local rawLabel = string.format(
-                "%s %s - %sGoal%s (%s) %s",
-                entry.matchPeriod,
-                entry.matchTime,
-                setPieceTag,
-                scorerPart,
-                entry.teamName,
-                scoreTag
-            )
-
-            table.insert(segments, {
-                startSec = finalStart,
-                endSec = finalEnd,
-                label = sanitizeLabel(rawLabel)
-            })
         end
     end
 
@@ -717,6 +815,7 @@ function ClipBuilder:exportCsv(history, clipConfig, customFullPath)
 end
 
 return ClipBuilder
+
 end)()
 
 local RecordingSync = (function()
@@ -1215,9 +1314,11 @@ local AutoClipperCommands = (function()
 ---@diagnostic disable: duplicate-doc-alias
 
 local ClipMetadata = ClipMetadata
+local ClipConfigStorage = ClipConfigStorage
+local ClipFileHelper = ClipFileHelper
 local ClipConfig = ClipConfig
 local ClipBuilder = ClipBuilder
-local MatchMemoryReader = MatchMemoryReader
+local RecordingSync = RecordingSync
 
 ---@alias CommandContext { console: Console, commands: ConsoleCommands }
 
@@ -1233,15 +1334,23 @@ AutoClipperCommands.rec = {
         local mode = (type(action) == "string") and string.lower(action:match("^%s*(.-)%s*$")) or ""
 
         if mode == "start" then
-            MatchMemoryReader:startRecording()
-            ctx.console.system("Recording sync started at 00:00.000.", "rec")
+            if RecordingSync.isRecording then
+                ctx.console.system("Recording sync is already active.", "rec")
+            else
+                RecordingSync:start()
+            end
         elseif mode == "stop" then
-            MatchMemoryReader:stopRecording()
-            ctx.console.system("Recording sync stopped.", "rec")
+            if not RecordingSync.isRecording then
+                ctx.console.system("Recording sync is already stopped.", "rec")
+            else
+                RecordingSync:stop()
+            end
         else
-            MatchMemoryReader:toggleRecording()
-            local stateStr = MatchMemoryReader.isRecording and "STARTED (00:00.000)" or "STOPPED"
-            ctx.console.system("Recording sync " .. stateStr .. ".", "rec")
+            if RecordingSync.isRecording then
+                RecordingSync:stop()
+            else
+                RecordingSync:start()
+            end
         end
     end
 }
@@ -1296,18 +1405,26 @@ AutoClipperCommands.config = {
     desc = "Views current clip settings or updates a specific setting.",
     ---@param ctx CommandContext
     ---@param key? string
-    ---@param value? string
-    handler = function(ctx, key, value)
+    ---@param ... string
+    handler = function(ctx, key, ...)
         local rawArg = (type(key) == "string") and key:match("^%s*(.-)%s*$") or ""
         local parsedKey = rawArg
-        local parsedValStr = (type(value) == "string") and value:match("^%s*(.-)%s*$") or ""
 
-        -- If ConsoleCommands passed everything in one string (e.g. "includeReplaySaveMenu false"), split it here
+        local extraArgs = {}
+        for i = 1, select("#", ...) do
+            local part = select(i, ...)
+            if part ~= nil and tostring(part) ~= "" then
+                table.insert(extraArgs, tostring(part))
+            end
+        end
+        local parsedValStr = table.concat(extraArgs, " "):match("^%s*(.-)%s*$") or ""
+
+        -- If ConsoleCommands passed everything in one string (e.g. "preferredTeam Real Madrid"), split it here
         if parsedValStr == "" and rawArg:find("%s+") then
             local k, v = rawArg:match("^(%S+)%s+(.+)$")
             if k and v then
                 parsedKey = k
-                parsedValStr = v
+                parsedValStr = v:match("^%s*(.-)%s*$") or ""
             end
         end
 
@@ -1329,6 +1446,12 @@ AutoClipperCommands.config = {
             return
         end
 
+        -- Strip surrounding quotes so "" or "Real Madrid" store cleanly
+        local unquoted = parsedValStr:match('^"(.*)"$') or parsedValStr:match("^'(.*)'$")
+        if unquoted ~= nil then
+            parsedValStr = unquoted:match("^%s*(.-)%s*$") or ""
+        end
+
         -- Auto-cast value to match existing field type
         local currentType = type(ClipConfig.data[parsedKey])
         local finalValue = nil
@@ -1347,6 +1470,11 @@ AutoClipperCommands.config = {
         end
 
         ClipConfig:update({ [parsedKey] = finalValue })
+        local savedOk, saveMsg = ClipConfigStorage:save()
+        if not savedOk then
+            ctx.console.error(saveMsg)
+        end
+
         ctx.console.system(string.format("Updated %s = %s", parsedKey, tostring(ClipConfig.data[parsedKey])), "config")
     end
 }
@@ -1420,37 +1548,37 @@ AutoClipperCommands.padclip = {
     usage = "/padclip <goalIndex> <extraPreSec> [extraPostSec] [filename]",
     desc = "Adjusts pre/post seconds for a specific clip in the last exported CSV without altering history.",
     ---@param ctx CommandContext
-    ---@param arg1? string
-    ---@param arg2? string
-    ---@param arg3? string
-    ---@param arg4? string
-    handler = function(ctx, arg1, arg2, arg3, arg4)
-        local idxStr, preStr, postStr, customFile = arg1, arg2, arg3, arg4
-        if type(arg1) == "string" and (not arg2 or arg2 == "") then
-            local parts = {}
-            for word in arg1:gmatch("%S+") do
-                table.insert(parts, word)
+    ---@param ... string
+    handler = function(ctx, ...)
+        local tokens = {}
+        for i = 1, select("#", ...) do
+            local arg = select(i, ...)
+            if type(arg) == "string" then
+                for word in arg:gmatch("%S+") do
+                    table.insert(tokens, word)
+                end
             end
-            idxStr, preStr, postStr, customFile = parts[1], parts[2], parts[3], parts[4]
         end
 
-        local targetRow = tonumber(idxStr)
-        local extraPre = tonumber(preStr)
-        local extraPost = tonumber(postStr) or 0
+        local targetRow = tonumber(tokens[1])
+        local extraPre = tonumber(tokens[2])
+        local extraPost = tonumber(tokens[3]) or 0
+        local customFile = (#tokens >= 4) and table.concat(tokens, " ", 4) or ""
+        customFile = customFile:match('^"(.*)"$') or customFile:match("^'(.*)'$") or customFile
 
         if not targetRow or not extraPre then
             ctx.console.error("Usage: /padclip <goalIndex> <extraPreSec> [extraPostSec] [filename]")
             return
         end
 
-        local csvPath = (ClipConfig.lastExportedPath ~= "")
-            and ClipConfig.lastExportedPath
-            or ClipConfig:getFullOutputPath()
-
-        if customFile and customFile ~= "" then
-            local dir = ClipConfig.data.outputDir:gsub("[\\/]+$", "")
+        local csvPath
+        if customFile ~= "" then
             local name = customFile:match("%.csv$") and customFile or (customFile .. ".csv")
-            csvPath = dir .. "\\" .. name
+            csvPath = ClipFileHelper:buildFullPath(name)
+        else
+            csvPath = (ClipConfig.lastExportedPath and ClipConfig.lastExportedPath ~= "")
+                and ClipConfig.lastExportedPath
+                or ClipFileHelper:buildFullPath()
         end
 
         local file = io.open(csvPath, "r")
@@ -1505,6 +1633,7 @@ local AutoClipperEvents = (function()
 local LEF = require("lua-engine-form")
 local ExternalProcessReader = ExternalProcessReader
 local ClipLogger = ClipLogger
+local ClipConfigStorage = ClipConfigStorage
 local ClipMetadata = ClipMetadata
 local MatchMemoryReader = MatchMemoryReader
 local AutoClipperCommands = AutoClipperCommands
@@ -1515,6 +1644,8 @@ local AutoClipperEvents = {}
 ---@param fm FormManager
 function AutoClipperEvents:onReady(fm)
     ClipLogger.init(fm.states.console)
+    ClipConfigStorage:init("config.lua")
+    ClipConfigStorage:load()
     MatchMemoryReader:init(fm.states.gameApi, fm.states.console)
 end
 
