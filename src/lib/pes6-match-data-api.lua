@@ -828,12 +828,13 @@ function Address:addOffsetToAddress(index)
 end
 
 ---Reads a field's value from memory using its configured type and offset at the given `index`.
+---Falls back to `0` if the index is out of bounds or the memory address is unreadable.
 ---@param index integer 1-based index matching entries in `self.offset` and `self.typeValue`.
----@return number|nil value The value read from memory, or `nil` if the index is out of bounds or unreadable.
+---@return number value The value read from memory, or `0` if out of bounds or unreadable.
 function Address:readFieldByIndex(index)
     local typeValue = self.typeValue[index]
     local address = self:addOffsetToAddress(index)
-    if typeValue == nil or address == nil then return nil end
+    if typeValue == nil or address == nil then return 0 end
     return self:readByType(typeValue, address)
 end
 
@@ -1138,25 +1139,22 @@ return Math
 end
 
 package.preload["MatchPlayers"] = function(...)
+---@diagnostic disable: duplicate-doc-field
+
 local Data = require("Data")
 local Address = require("Address")
 
----@diagnostic disable: duplicate-doc-field
-
 ---@class PlayerRosterEntry
----@field id integer Zero-based player index within the team (`0`–`31`).
----@field slotIndex integer Global slot index across both teams (`0`–`63`).
+---@field id integer Zero-based player identifier within the team (`0`–`31`).
+---@field slotIndex integer Global memory slot index across both teams (`0`–`63`).
 ---@field shirtNumber integer Player jersey number (`1`-based).
 ---@field name string Clean null-terminated player name.
 
 ---@class MatchPlayers : Data
 ---@field home PlayerRosterEntry[] List of registered players for the home team.
 ---@field away PlayerRosterEntry[] List of registered players for the away team.
----Reads and stores the active home and away team player rosters (ID, slot, shirt number, and name) from game memory.
-local MatchPlayers = {
-    home = {},
-    away = {}
-}
+---Reads and stores the active home and away team player rosters (ID, global slot, shirt number, and name) from game memory.
+local MatchPlayers = {}
 MatchPlayers.__index = MatchPlayers
 
 setmetatable(MatchPlayers, { __index = Data })
@@ -1214,7 +1212,7 @@ end
 
 ---Searches for a specific player entry by their team-relative ID (`0`–`31`).
 ---@param side "home"|"away" Team side identifier.
----@param playerId integer Zero-based player index within the team.
+---@param playerId integer Zero-based player identifier within the team.
 ---@return PlayerRosterEntry|nil player Matching player entry, or `nil` if not found.
 function MatchPlayers:findPlayer(side, playerId)
     local list = (side == "away") and self.away or self.home
@@ -1237,9 +1235,10 @@ package.preload["MatchStateReader"] = function(...)
 local Data = require("Data")
 
 ---@class MatchStateReader : Data
----@field phase string Current match phase identifier from `MatchStateReader.Phases`.
+---@field phase MatchPhase Current match lifecycle phase identifier from `MatchStateReader.Phases`.
 ---@field isMatchActive boolean Whether gameplay is actively running (clock ticking and within match duration bounds).
 ---@field isInterval boolean Whether the match is currently in a half-time / interval menu screen.
+---@field preMatchMenuState integer Raw byte from `pes6.exe+A8634C` (`1` when the pre-match formation menu is active).
 ---@field firstHalfEnd integer Flag (`1` = true, `0` = false) indicating the end of the first half.
 ---@field secondHalfEnd integer Flag (`1` = true, `0` = false) indicating the end of regular second half.
 ---@field extraTimeFirstHalfEnd integer Flag (`1` = true, `0` = false) indicating the end of the first extra time period.
@@ -1253,6 +1252,7 @@ local Data = require("Data")
 ---@field periodIndicator integer Current period index (`0` = 1st Half, `1` = 2nd Half, `2` = ET 1st, `3` = ET 2nd, `4` = Penalties).
 ---@field timeScaleFactor number Float multiplier governing match clock speed relative to real-time duration.
 ---@field engineClockState integer Game engine clock state (`1` = clock running, `0` = stopped/paused).
+---Tracks match lifecycle phases, period flags, timers, and menu states using a finite-state transition machine in PES 6.
 local MatchStateReader = {}
 MatchStateReader.__index = MatchStateReader
 
@@ -1296,58 +1296,86 @@ MatchStateReader.phase = MatchStateReader.Phases.PRE_MATCH
 MatchStateReader.isMatchActive = false
 MatchStateReader.isInterval = false
 
+---Reads the pre-match formation menu state (`pes6.exe+A8634C`).
+---@return integer
 function MatchStateReader:getPreMatchMenuState()
     return readByte("pes6.exe+A8634C")
 end
 
+---Reads the current elapsed match timer in engine ticks (`pes6.exe+37E098C`).
+---@return integer
 function MatchStateReader:getMatchTimer()
     return readInteger("pes6.exe+37E098C")
 end
 
+---Reads whether the game is currently inside a match session (`pes6.exe+36635CC`).
+---@return integer
 function MatchStateReader:getInMatch()
     return readByte("pes6.exe+36635CC")
 end
 
+---Reads the current period index (`pes6.exe+37E148D`).
+---@return integer
 function MatchStateReader:getPeriodIndicator()
     return readByte("pes6.exe+37E148D")
 end
 
+---Reads the float time scale factor governing match clock speed (`pes6.exe+37E147C`).
+---@return number
 function MatchStateReader:getTimeScaleFactor()
     return readFloat("pes6.exe+37E147C")
 end
 
+---Reads the engine clock running state (`pes6.exe+C104F4`).
+---@return integer
 function MatchStateReader:getEngineClockState()
     return readByte("pes6.exe+C104F4")
 end
 
+---Reads the first-half end flag (`pes6.exe+3689F3F`).
+---@return integer
 function MatchStateReader:getFirstHalfEnd()
     return readByte("pes6.exe+3689F3F")
 end
 
+---Reads the second-half end flag (`pes6.exe+3689F40`).
+---@return integer
 function MatchStateReader:getSecondHalfEnd()
     return readByte("pes6.exe+3689F40")
 end
 
+---Reads the extra-time first-half end flag (`pes6.exe+3689F41`).
+---@return integer
 function MatchStateReader:getExtraTimeFirstHalfEnd()
     return readByte("pes6.exe+3689F41")
 end
 
+---Reads the extra-time second-half end flag (`pes6.exe+3689F42`).
+---@return integer
 function MatchStateReader:getExtraTimeSecondHalfEnd()
     return readByte("pes6.exe+3689F42")
 end
 
+---Reads the penalty shootout end flag (`pes6.exe+3689F43`).
+---@return integer
 function MatchStateReader:getPenaltyShootoutEnd()
     return readByte("pes6.exe+3689F43")
 end
 
+---Reads the full-time match conclusion flag (`pes6.exe+3689F44`).
+---@return integer
 function MatchStateReader:getFullTime()
     return readByte("pes6.exe+3689F44")
 end
 
+---Reads the interval/halftime menu state byte (`pes6.exe+CCF404`).
+---@return integer
 function MatchStateReader:getIntervalMenuState()
     return readByte("pes6.exe+CCF404")
 end
 
+---Checks whether the match clock is actively ticking and within valid match duration bounds.
+---@return boolean
 function MatchStateReader:isMatchActiveForKickoff()
     if self.engineClockState ~= 1 then
         return false
@@ -1361,6 +1389,8 @@ function MatchStateReader:isMatchActiveForKickoff()
     return self.matchTimer > 0 and self.matchTimer < totalMatchDuration
 end
 
+---Derives a numeric interval index (`0`–`5`) from the current period end flags.
+---@return integer
 function MatchStateReader:getMatchInterval()
     if self.fullTime == 1 then
         return 4
@@ -1412,7 +1442,7 @@ end
 local Phases = MatchStateReader.Phases
 
 local TRANSITIONS = {
-    { from = Phases.PRE_MATCH, to = Phases.MATCH_START, flag = "preMatchMenuState", val = 1 },
+    { from = Phases.PRE_MATCH,                          to = Phases.MATCH_START,                        flag = "preMatchMenuState",      val = 1 },
 
     -- 1st Half
     { from = Phases.FIRST_HALF_START,                   to = Phases.FIRST_HALF_IN_PROGRESS,             active = true },
@@ -1431,23 +1461,21 @@ local TRANSITIONS = {
     { from = Phases.EXTRA_TIME_FIRST_HALF_IN_PROGRESS,  to = Phases.EXTRA_TIME_FIRST_HALF_END,          flag = "extraTimeFirstHalfEnd",  val = 1 },
     { from = Phases.EXTRA_TIME_FIRST_HALF_END,          to = Phases.EXTRA_TIME_FIRST_HALF_INTERVAL,     interval = true },
     { from = Phases.EXTRA_TIME_FIRST_HALF_INTERVAL,     to = Phases.EXTRA_TIME_SECOND_HALF_START,       interval = false,                notFlag = "extraTimeFirstHalfEnd" },
-
     -- Extra Time 2nd Half
     { from = Phases.EXTRA_TIME_SECOND_HALF_START,       to = Phases.EXTRA_TIME_SECOND_HALF_IN_PROGRESS, active = true,                   notFlag = "extraTimeFirstHalfEnd" },
     { from = Phases.EXTRA_TIME_SECOND_HALF_IN_PROGRESS, to = Phases.EXTRA_TIME_SECOND_HALF_END,         flag = "extraTimeSecondHalfEnd", val = 1 },
     { from = Phases.EXTRA_TIME_SECOND_HALF_END,         to = Phases.EXTRA_TIME_SECOND_HALF_INTERVAL,    interval = true },
     { from = Phases.EXTRA_TIME_SECOND_HALF_INTERVAL,    to = Phases.PENALTY_SHOOTOUT_START,             interval = false,                notFlag = "extraTimeSecondHalfEnd" },
-
     -- Penalty Shootout
     { from = Phases.PENALTY_SHOOTOUT_START,             to = Phases.PENALTY_SHOOTOUT_IN_PROGRESS,       active = true,                   notFlag = "extraTimeSecondHalfEnd" },
     { from = Phases.PENALTY_SHOOTOUT_IN_PROGRESS,       to = Phases.PENALTY_SHOOTOUT_END,               flag = "penaltyShootoutEnd",     val = 1 },
 }
 
+---Evaluates reset conditions and advances self.phase according to TRANSITIONS.
 function MatchStateReader:updatePhase()
     if self:handleMatchReset() then
         return
     end
-
     -- 1. Only advance from PRE_MATCH to MATCH_START when the pre-match formation menu opens (pes6.exe+A8634C == 1)
     if self.phase == Phases.PRE_MATCH then
         if self.preMatchMenuState == 1 then
@@ -1455,13 +1483,11 @@ function MatchStateReader:updatePhase()
         end
         return
     end
-
     -- 2. Once validated in MATCH_START, move to FIRST_HALF_START as soon as the stadium/match loads (inMatch == 1)
     if self.phase == Phases.MATCH_START and self.inMatch == 1 and not self.isMatchActive then
         self.phase = Phases.FIRST_HALF_START
         return
     end
-
     for _, rule in ipairs(TRANSITIONS) do
         if self.phase == rule.from and self:canTransition(rule) then
             self.phase = rule.to
@@ -1470,6 +1496,8 @@ function MatchStateReader:updatePhase()
     end
 end
 
+---Resets self.phase back to PRE_MATCH when exiting a match or after full-time concludes.
+---@return boolean resetApplied true if a phase reset occurred.
 function MatchStateReader:handleMatchReset()
     -- Do not reset back to PRE_MATCH while loading the stadium right after confirming MATCH_START
     local isOutOfMatch = (
@@ -1482,7 +1510,6 @@ function MatchStateReader:handleMatchReset()
         self.phase = Phases.PRE_MATCH
         return true
     end
-
     local isLastPhase = (self.phase == Phases.SECOND_HALF_END or
         self.phase == Phases.EXTRA_TIME_SECOND_HALF_END or
         self.phase == Phases.PENALTY_SHOOTOUT_END or
@@ -1496,8 +1523,9 @@ function MatchStateReader:handleMatchReset()
     return false
 end
 
----@param rule table
----@return boolean allowed
+---Evaluates whether all conditions of a given transition rule are satisfied.
+---@param rule table Transition rule entry from TRANSITIONS.
+---@return boolean allowed true if the transition is permitted.
 function MatchStateReader:canTransition(rule)
     if rule.flag and self[rule.flag] ~= rule.val then
         return false
@@ -1516,6 +1544,7 @@ function MatchStateReader:canTransition(rule)
     return true
 end
 
+---@see Root.getSimpleName
 function MatchStateReader:getSimpleName()
     return "MatchStateReader"
 end
@@ -1524,15 +1553,15 @@ return MatchStateReader
 end
 
 package.preload["MatchTeams"] = function(...)
+---@diagnostic disable: duplicate-doc-field
+
 local Data = require("Data")
 local Address = require("Address")
 local Substitutions = require("Substitutions")
 
----@diagnostic disable: duplicate-doc-field
-
 ---@class TeamMatchData
 ---@field name string Clean null-terminated team name read from memory.
----@field startingLineup integer[] Array of 11 starting player slot IDs for the team.
+---@field startingLineup integer[] Array of 11 starting team-relative player IDs (`0`–`31`) for the team.
 
 ---@class MatchTeams : Data
 ---@field home TeamMatchData Home team metadata and starting lineup.
@@ -1571,7 +1600,7 @@ function MatchTeams:readTeamName(addrObj)
     return rawName:match("^([^%z]+)") or ""
 end
 
----Extracts the 11 starting lineup player slot IDs relative to the team's substitutions list base address (`-75` bytes).
+---Extracts the 11 starting lineup team-relative player IDs (`0`–`31`) relative to the team's substitutions list base address (`-75` bytes).
 ---@param side "home"|"away" Team side identifier.
 ---@return integer[] lineup Array of 11 starting player IDs, or `{}` if the substitutions address is unavailable.
 function MatchTeams:getStartingLineup(side)
@@ -1607,18 +1636,27 @@ return MatchTeams
 end
 
 package.preload["Antecedent"] = function(...)
+---@diagnostic disable: duplicate-doc-field
+
 local Data = require("Data")
 local Address = require("Address")
+local AntecedentRecord = require("AntecedentRecord")
+
+---@class Antecedent : Data
+---@field address Address Memory address wrapper pointing to the match events counter (`+0`) and event array (`+1`).
+---@field total integer Total number of recorded match events in the current match.
+---@field records AntecedentRecord[] Chronological list of match event records.
+---Reads the chronological match events ("Antecedentes" / Match Highlights) shown during halftime and full-time intervals in PES 6.
 local Antecedent = {}
 Antecedent.__index = Antecedent
 
 setmetatable(Antecedent, { __index = Data })
 
 Antecedent.address = Address:new({
-        address = "010D0691",
-        typeValue = {1, 1},
-        offset = {0, 1}
-    })
+    address = "010D0691",
+    typeValue = { 1, 1 },
+    offset = { 0, 1 }
+})
 
 ---@see Data.setData
 function Antecedent:setData()
@@ -1631,25 +1669,84 @@ function Antecedent:getSimpleName()
     return "Antecedent"
 end
 
+---Reads the raw 3-byte event rows starting at offset `+1` (`010D0692`) and maps each entry into an `AntecedentRecord` instance.
+---@return AntecedentRecord[] records List of structured match event records.
 function Antecedent:getRecords()
     local address = self.address:addOffsetToAddress(2)
-    local total = self:getTotal()
 
-    return self:getDoubleArrayFromAddress(address, total, 3, 1, 3)
+    if not address then
+        return {}
+    end
+
+    local total = self:getTotal()
+    local rawRows = self:getDoubleArrayFromAddress(address, total, 3, 1, 3)
+
+    local records = {}
+    for _, row in ipairs(rawRows) do
+        table.insert(records, AntecedentRecord:new({
+            minute = row[1],
+            messageId = row[2],
+            playerId = row[3]
+        }))
+    end
+
+    return records
 end
 
+---Reads the total count of recorded match events from offset `+0` (`010D0691`).
+---@return integer total Number of events currently stored in the table.
 function Antecedent:getTotal()
     return self.address:readFieldByIndex(1)
 end
 
 return Antecedent
+end
+
+package.preload["AntecedentRecord"] = function(...)
+---@diagnostic disable: duplicate-doc-field
+
+local Data = require("Data")
+
+---@class AntecedentRecord : Data
+---@field minute integer Raw minute byte (`0–255`). Bits `0–6` (`value & 0x7F`) hold the base minute; if the most significant bit (`0x80` / `128`) is `1`, the event occurred during added/stoppage time.
+---@field messageId integer Numeric code representing a specific match event message (goal, assist, yellow/red card, substitution, etc.).
+---@field playerId integer Raw player identifier byte (`0–255`). Bits `0–6` (`value & 0x7F`) hold the player ID; the most significant bit (`0x80` / `128`) indicates team side (`0` = home team, `1` = away team).
+---Represents a single chronological match event entry from PES 6's match highlights ("Antecedentes") table.
+local AntecedentRecord = {}
+AntecedentRecord.__index = AntecedentRecord
+
+setmetatable(AntecedentRecord, { __index = Data })
+
+---Creates a new `AntecedentRecord` instance from a raw 3-byte row.
+---@param o? table Optional initial table containing `minute`, `messageId`, and `playerId`.
+---@return AntecedentRecord
+function AntecedentRecord:new(o)
+    o = o or {}
+    setmetatable(o, self)
+
+    return o
+end
+
+---@see Root.getSimpleName
+function AntecedentRecord:getSimpleName()
+    return "AntecedentRecord"
+end
+
+return AntecedentRecord
 
 end
 
 package.preload["CardRegistration"] = function(...)
+---@diagnostic disable: duplicate-doc-field
+
 local Data = require("Data")
 local Address = require("Address")
 local TeamCardList = require("TeamCardList")
+
+---@class CardRegistration : Data
+---@field home TeamCardList Disciplinary card records (yellow, second yellow, and straight red cards) for the home team.
+---@field away TeamCardList Disciplinary card records (yellow, second yellow, and straight red cards) for the away team.
+---Aggregates match disciplinary card lists for both home and away teams in PES 6.
 local CardRegistration = {}
 CardRegistration.__index = CardRegistration
 
@@ -1678,9 +1775,16 @@ return CardRegistration
 end
 
 package.preload["Goalscorers"] = function(...)
+---@diagnostic disable: duplicate-doc-field
+
 local Data = require("Data")
 local Address = require("Address")
 local TeamGoalscorerList = require("TeamGoalscorerList")
+
+---@class Goalscorers : Data
+---@field home TeamGoalscorerList Goalscorers and goal timestamps for the home team.
+---@field away TeamGoalscorerList Goalscorers and goal timestamps for the away team.
+---Aggregates goalscorer lists for both home and away teams in PES 6.
 local Goalscorers = {}
 Goalscorers.__index = Goalscorers
 
@@ -1709,12 +1813,24 @@ return Goalscorers
 end
 
 package.preload["MatchCornerKick"] = function(...)
+---@diagnostic disable: duplicate-doc-field
+
 local Data = require("Data")
+
+---@class MatchCornerKick : Data
+---@field address Address Memory address wrapper pointing to the corner kick statistics struct.
+---@field cornerKickTotal integer Total corner kicks taken.
+---@field cornerKickLeft integer Corner kicks taken from the left side.
+---@field cornerKickRight integer Corner kicks taken from the right side.
+---Represents team-level corner kick statistics (total, left, and right) in PES 6.
 local MatchCornerKick = {}
 MatchCornerKick.__index = MatchCornerKick
 
 setmetatable(MatchCornerKick, { __index = Data })
 
+---Creates a new `MatchCornerKick` instance.
+---@param o? table Optional initial table containing `address`.
+---@return MatchCornerKick
 function MatchCornerKick:new(o)
     o = o or {}
     setmetatable(o, self)
@@ -1734,23 +1850,30 @@ function MatchCornerKick:getSimpleName()
     return "MatchCornerKick"
 end
 
+---Reads total corner kicks taken (field index 1).
+---@return integer
 function MatchCornerKick:getCornerKickTotal()
     return self.address:readFieldByIndex(1)
 end
 
+---Reads corner kicks taken from the left side (field index 2).
+---@return integer
 function MatchCornerKick:getCornerKickLeft()
     return self.address:readFieldByIndex(2)
 end
 
+---Reads corner kicks taken from the right side (field index 3).
+---@return integer
 function MatchCornerKick:getCornerKickRight()
     return self.address:readFieldByIndex(3)
 end
 
 return MatchCornerKick
-
 end
 
 package.preload["MatchDetails"] = function(...)
+---@diagnostic disable: duplicate-doc-field
+
 local Data = require("Data")
 local Antecedent = require("Antecedent")
 local Goalscorers = require("Goalscorers")
@@ -1760,6 +1883,17 @@ local Substitutions = require("Substitutions")
 local MatchResultsHome = require("MatchResultsHome")
 local MatchResultsAway = require("MatchResultsAway")
 local CardRegistration = require("CardRegistration")
+
+---@class MatchDetails : Data
+---@field antecedent Antecedent Chronological match highlights/events ("Antecedentes") shown during halftime and full-time intervals.
+---@field goalscorers Goalscorers Home and away goalscorers with goal counts and timestamps.
+---@field possessionHistory PossessionHistory Team ball possession percentages, 6-lane interval timelines, and 48-zone spatial distribution.
+---@field shotsOnGoal ShotsOnGoal Detailed play-by-play shot sequences and buildup coordinates for both teams.
+---@field substitutions Substitutions Home and away substitution records (`playerInId`, `playerOutId`, and `minute`).
+---@field matchResultsHome MatchResultsHome Detailed match statistics and heatmaps for the home team.
+---@field matchResultsAway MatchResultsAway Detailed match statistics and heatmaps for the away team.
+---@field cardRegistration CardRegistration Home and away disciplinary card logs (yellow, second yellow, and straight red cards).
+---Aggregates all detailed match events, timelines, heatmaps, and team breakdowns in PES 6.
 local MatchDetails = {}
 MatchDetails.__index = MatchDetails
 
@@ -1788,12 +1922,23 @@ return MatchDetails
 end
 
 package.preload["MatchDribbling"] = function(...)
+---@diagnostic disable: duplicate-doc-field
+
 local Data = require("Data")
+
+---@class MatchDribbling : Data
+---@field address Address Memory address wrapper pointing to the team's dribbling statistics struct.
+---@field number integer Total number of dribbles performed by the team.
+---@field distanceTraveled number Total distance traveled while dribbling the ball (in meters).
+---Represents team-level dribbling statistics (dribble count and distance covered) in PES 6.
 local MatchDribbling = {}
 MatchDribbling.__index = MatchDribbling
 
 setmetatable(MatchDribbling, { __index = Data })
 
+---Creates a new `MatchDribbling` instance.
+---@param o? table Optional initial table containing `address`.
+---@return MatchDribbling
 function MatchDribbling:new(o)
     o = o or {}
     setmetatable(o, self)
@@ -1812,25 +1957,42 @@ function MatchDribbling:getSimpleName()
     return "MatchDribbling"
 end
 
+---Reads total number of dribbles performed by the team (field index 1).
+---@return integer
 function MatchDribbling:getNumber()
     return self.address:readFieldByIndex(1)
 end
 
+---Reads total distance covered while dribbling (field index 2).
+---@return number
 function MatchDribbling:getDistanceTraveled()
     return self.address:readFieldByIndex(2)
 end
 
 return MatchDribbling
-
 end
 
 package.preload["MatchFoulKicks"] = function(...)
+---@diagnostic disable: duplicate-doc-field
+
 local Data = require("Data")
+
+---@class MatchFoulKicks : Data
+---@field address Address Memory address wrapper pointing to the team's free kick statistics struct.
+---@field numberOfFoulKick integer Total free kicks awarded to the team.
+---@field directFoulKick integer Direct free kicks taken by the team.
+---@field pass integer Free kicks played as a pass.
+---@field shotsOnGoal integer Free kicks resulting in a shot on target.
+---@field indirectFoulKick integer Indirect free kicks taken by the team.
+---Represents team-level free kick statistics (total, direct, indirect, passes, and shots on goal) in PES 6.
 local MatchFoulKicks = {}
 MatchFoulKicks.__index = MatchFoulKicks
 
 setmetatable(MatchFoulKicks, { __index = Data })
 
+---Creates a new `MatchFoulKicks` instance.
+---@param o? table Optional initial table containing `address`.
+---@return MatchFoulKicks
 function MatchFoulKicks:new(o)
     o = o or {}
     setmetatable(o, self)
@@ -1840,11 +2002,11 @@ end
 
 ---@see Data.setData
 function MatchFoulKicks:setData()
-  self.numberOfFoulKick = self:getNumberOfFoulKick()
-  self.directFoulKick = self:getDirectFoulKick()
-  self.pass = self:getPass()
-  self.shotsOnGoal = self:getShotsOnGoal()
-  self.indirectFoulKick = self:getIndirectFoulKick()
+    self.numberOfFoulKick = self:getNumberOfFoulKick()
+    self.directFoulKick = self:getDirectFoulKick()
+    self.pass = self:getPass()
+    self.shotsOnGoal = self:getShotsOnGoal()
+    self.indirectFoulKick = self:getIndirectFoulKick()
 end
 
 ---@see Root.getSimpleName
@@ -1852,37 +2014,61 @@ function MatchFoulKicks:getSimpleName()
     return "MatchFoulKicks"
 end
 
+---Reads total free kicks awarded to the team (field index 1).
+---@return integer
 function MatchFoulKicks:getNumberOfFoulKick()
     return self.address:readFieldByIndex(1)
 end
 
+---Reads direct free kicks taken by the team (field index 2).
+---@return integer
 function MatchFoulKicks:getDirectFoulKick()
     return self.address:readFieldByIndex(2)
 end
 
+---Reads free kicks played as a pass (field index 3).
+---@return integer
 function MatchFoulKicks:getPass()
     return self.address:readFieldByIndex(3)
 end
 
+---Reads free kicks resulting in a shot on target (field index 4).
+---@return integer
 function MatchFoulKicks:getShotsOnGoal()
     return self.address:readFieldByIndex(4)
 end
 
+---Reads indirect free kicks taken by the team (field index 5).
+---@return integer
 function MatchFoulKicks:getIndirectFoulKick()
     return self.address:readFieldByIndex(5)
 end
 
 return MatchFoulKicks
-
 end
 
 package.preload["MatchFouls"] = function(...)
+---@diagnostic disable: duplicate-doc-field
+
 local Data = require("Data")
+
+---@class MatchFouls : Data
+---@field address Address Memory address wrapper pointing to the team's fouls and disciplinary statistics struct.
+---@field fouls integer Total fouls committed by the team.
+---@field directFouls integer Fouls committed resulting in a direct free kick.
+---@field indirectFouls integer Fouls committed resulting in an indirect free kick.
+---@field offside integer Total offside calls against the team (decoded via `readBaseValueIgnoringParity2` at field index 4).
+---@field yellowCards integer Total yellow cards received by the team (decoded via `readBaseValueIgnoringParity8` at field index 5).
+---@field redCards integer Total red cards received by the team (extracted via modulo `8` from field index 5).
+---Represents team-level fouls, offsides, and disciplinary card statistics in PES 6.
 local MatchFouls = {}
 MatchFouls.__index = MatchFouls
 
 setmetatable(MatchFouls, { __index = Data })
 
+---Creates a new `MatchFouls` instance.
+---@param o? table Optional initial table containing `address`.
+---@return MatchFouls
 function MatchFouls:new(o)
     o = o or {}
     setmetatable(o, self)
@@ -1905,26 +2091,38 @@ function MatchFouls:getSimpleName()
     return "MatchFouls"
 end
 
+---Reads total fouls committed by the team (field index 1).
+---@return integer
 function MatchFouls:getFouls()
     return self.address:readFieldByIndex(1)
 end
 
+---Reads fouls resulting in a direct free kick (field index 2).
+---@return integer
 function MatchFouls:getDirectFouls()
     return self.address:readFieldByIndex(2)
 end
 
+---Reads fouls resulting in an indirect free kick (field index 3).
+---@return integer
 function MatchFouls:getIndirectFouls()
     return self.address:readFieldByIndex(3)
 end
 
+---Reads offside calls against the team from field index 4 (ignoring parity bit 2).
+---@return integer
 function MatchFouls:getOffside()
     return self:readBaseValueIgnoringParity2(4)
 end
 
+---Reads yellow cards received by the team from field index 5 (upper bits ignoring red card remainder mod 8).
+---@return integer
 function MatchFouls:getYellowCards()
     return self:readBaseValueIgnoringParity8(5)
 end
 
+---Reads red cards received by the team from the lower 3 bits (`% 8`) of field index 5.
+---@return integer
 function MatchFouls:getRedCards()
     return self.address:readFieldByIndex(5) % 8
 end
@@ -1933,18 +2131,19 @@ return MatchFouls
 end
 
 package.preload["MatchHeatmaps"] = function(...)
+---@diagnostic disable: duplicate-doc-field
+
 local Data = require("Data")
 local Address = require("Address")
 local Math = require("Math")
 local MatchIntervalHeatmaps = require("MatchIntervalHeatmaps")
 local MatchTacticalHeatmaps = require("MatchTacticalHeatmaps")
 
----@diagnostic disable: duplicate-doc-field
-
 ---@class MatchHeatmaps : Data
----@field matchTactical MatchTacticalHeatmaps Tactical heatmaps and set-piece positional records (throw-ins, free kicks).
----@field matchInterval MatchIntervalHeatmaps Interval-based match heatmaps segmented across 10 match periods.
----Container schema aggregating tactical positional heatmaps and interval-based heatmaps for a team.
+---@field address Address Memory address wrapper pointing to the team's tactical and interval heatmap offsets.
+---@field matchTactical MatchTacticalHeatmaps Tactical heatmaps (18-zone offensive/defensive grids) and set-piece trajectory arrows (throw-ins, free kicks).
+---@field matchInterval MatchIntervalHeatmaps 48-zone full-pitch heatmaps segmented across 10 match time intervals.
+---Aggregates tactical positional heatmaps and interval-based pitch heatmaps for a single team in PES 6.
 local MatchHeatmaps = {}
 MatchHeatmaps.__index = MatchHeatmaps
 
@@ -1952,8 +2151,8 @@ setmetatable(MatchHeatmaps, { __index = Data })
 
 ---Creates a new `MatchHeatmaps` instance, initializing its tactical and interval sub-schemas
 ---and automatically resolving home/away pointer offsets based on memory layout (`> 0x10D0DF0`).
----@param o? table Initial table containing `address` (`Address` instance pointing to heatmap offsets).
----@return MatchHeatmaps instance Initialized `MatchHeatmaps` object.
+---@param o? table Optional initial table containing `address`.
+---@return MatchHeatmaps
 function MatchHeatmaps:new(o)
     o = o or {}
     setmetatable(o, self)
@@ -1994,12 +2193,31 @@ return MatchHeatmaps
 end
 
 package.preload["MatchIntervalHeatmaps"] = function(...)
+---@diagnostic disable: duplicate-doc-field
+
 local Data = require("Data")
+
+---@class MatchIntervalHeatmaps : Data
+---@field address Address Memory address wrapper pointing to the team's interval heatmap grid arrays.
+---@field interval0to15 integer[] 48-zone full-pitch heatmap values (24 zones per half) for minutes 0–15.
+---@field interval15to30 integer[] 48-zone full-pitch heatmap values (24 zones per half) for minutes 15–30.
+---@field interval30to45 integer[] 48-zone full-pitch heatmap values (24 zones per half) for minutes 30–45 (including first-half stoppage time).
+---@field interval45to60 integer[] 48-zone full-pitch heatmap values (24 zones per half) for minutes 45–60.
+---@field interval60to75 integer[] 48-zone full-pitch heatmap values (24 zones per half) for minutes 60–75.
+---@field interval75to90 integer[] 48-zone full-pitch heatmap values (24 zones per half) for minutes 75–90 (including second-half stoppage time).
+---@field interval0to45 integer[] 48-zone full-pitch aggregated heatmap values (24 zones per half) for the entire first half (minutes 0–45).
+---@field interval45to90 integer[] 48-zone full-pitch aggregated heatmap values (24 zones per half) for the entire second half (minutes 45–90).
+---@field interval90to105 integer[] 48-zone full-pitch heatmap values (24 zones per half) for the first period of extra time (minutes 90–105).
+---@field interval105to120 integer[] 48-zone full-pitch heatmap values (24 zones per half) for the second period of extra time (minutes 105–120).
+---Represents team-level 48-zone full-pitch heatmaps (24 zones per half) segmented by match time intervals in PES 6.
 local MatchIntervalHeatmaps = {}
 MatchIntervalHeatmaps.__index = MatchIntervalHeatmaps
 
 setmetatable(MatchIntervalHeatmaps, { __index = Data })
 
+---Creates a new `MatchIntervalHeatmaps` instance.
+---@param o? table Optional initial table containing `address`.
+---@return MatchIntervalHeatmaps
 function MatchIntervalHeatmaps:new(o)
     o = o or {}
     setmetatable(o, self)
@@ -2026,53 +2244,123 @@ function MatchIntervalHeatmaps:getSimpleName()
     return "MatchIntervalHeatmaps"
 end
 
+---Reads the 48-zone heatmap array for minutes 0–15 (field index 1).
+---@return integer[]
 function MatchIntervalHeatmaps:getInterval0to15()
     local address = self.address:addOffsetToAddress(1)
+
+    if not address then
+        return {}
+    end
+
     return self:getArrayFromAddress(address, 48, 2, 1)
 end
 
+---Reads the 48-zone heatmap array for minutes 15–30 (field index 2).
+---@return integer[]
 function MatchIntervalHeatmaps:getInterval15to30()
     local address = self.address:addOffsetToAddress(2)
+
+    if not address then
+        return {}
+    end
+
     return self:getArrayFromAddress(address, 48, 2, 1)
 end
 
+---Reads the 48-zone heatmap array for minutes 30–45 (field index 3).
+---@return integer[]
 function MatchIntervalHeatmaps:getInterval30to45()
     local address = self.address:addOffsetToAddress(3)
+
+    if not address then
+        return {}
+    end
+
     return self:getArrayFromAddress(address, 48, 2, 1)
 end
 
+---Reads the 48-zone heatmap array for minutes 45–60 (field index 4).
+---@return integer[]
 function MatchIntervalHeatmaps:getInterval45to60()
     local address = self.address:addOffsetToAddress(4)
+
+    if not address then
+        return {}
+    end
+
     return self:getArrayFromAddress(address, 48, 2, 1)
 end
 
+---Reads the 48-zone heatmap array for minutes 60–75 (field index 5).
+---@return integer[]
 function MatchIntervalHeatmaps:getInterval60to75()
     local address = self.address:addOffsetToAddress(5)
+
+    if not address then
+        return {}
+    end
+
     return self:getArrayFromAddress(address, 48, 2, 1)
 end
 
+---Reads the 48-zone heatmap array for minutes 75–90 (field index 6).
+---@return integer[]
 function MatchIntervalHeatmaps:getInterval75to90()
     local address = self.address:addOffsetToAddress(6)
+
+    if not address then
+        return {}
+    end
+
     return self:getArrayFromAddress(address, 48, 2, 1)
 end
 
+---Reads the 48-zone heatmap array for the full first half, minutes 0–45 (field index 7).
+---@return integer[]
 function MatchIntervalHeatmaps:getInterval0to45()
     local address = self.address:addOffsetToAddress(7)
+
+    if not address then
+        return {}
+    end
+
     return self:getArrayFromAddress(address, 48, 2, 1)
 end
 
+---Reads the 48-zone heatmap array for the full second half, minutes 45–90 (field index 8).
+---@return integer[]
 function MatchIntervalHeatmaps:getInterval45to90()
     local address = self.address:addOffsetToAddress(8)
+
+    if not address then
+        return {}
+    end
+
     return self:getArrayFromAddress(address, 48, 2, 1)
 end
 
+---Reads the 48-zone heatmap array for the first extra-time period, minutes 90–105 (field index 9).
+---@return integer[]
 function MatchIntervalHeatmaps:getInterval90to105()
     local address = self.address:addOffsetToAddress(9)
+
+    if not address then
+        return {}
+    end
+
     return self:getArrayFromAddress(address, 48, 2, 1)
 end
 
+---Reads the 48-zone heatmap array for the second extra-time period, minutes 105–120 (field index 10).
+---@return integer[]
 function MatchIntervalHeatmaps:getInterval105to120()
     local address = self.address:addOffsetToAddress(10)
+
+    if not address then
+        return {}
+    end
+
     return self:getArrayFromAddress(address, 48, 2, 1)
 end
 
@@ -2080,12 +2368,24 @@ return MatchIntervalHeatmaps
 end
 
 package.preload["MatchPass"] = function(...)
+---@diagnostic disable: duplicate-doc-field
+
 local Data = require("Data")
+
+---@class MatchPass : Data
+---@field address Address Memory address wrapper pointing to the team's passing statistics struct.
+---@field passes integer Total passes attempted by the team.
+---@field crossPasses integer Total crosses attempted by the team.
+---@field successes integer Total completed passes by the team.
+---Represents team-level passing statistics (total passes, crosses, and completed passes) in PES 6.
 local MatchPass = {}
 MatchPass.__index = MatchPass
 
 setmetatable(MatchPass, { __index = Data })
 
+---Creates a new `MatchPass` instance.
+---@param o? table Optional initial table containing `address`.
+---@return MatchPass
 function MatchPass:new(o)
     o = o or {}
     setmetatable(o, self)
@@ -2105,29 +2405,44 @@ function MatchPass:getSimpleName()
     return "MatchPass"
 end
 
+---Reads total passes attempted by the team (field index 1).
+---@return integer
 function MatchPass:getPasses()
     return self.address:readFieldByIndex(1)
 end
 
+---Reads total crosses attempted by the team (field index 2).
+---@return integer
 function MatchPass:getCrossPasses()
     return self.address:readFieldByIndex(2)
 end
 
+---Reads total completed passes by the team (field index 3).
+---@return integer
 function MatchPass:getSuccesses()
     return self.address:readFieldByIndex(3)
 end
 
 return MatchPass
-
 end
 
 package.preload["MatchPassesCut"] = function(...)
+---@diagnostic disable: duplicate-doc-field
+
 local Data = require("Data")
+
+---@class MatchPassesCut : Data
+---@field address Address Memory address wrapper pointing to the team's interceptions statistics struct.
+---@field numberOfPassesCut integer Total opponent passes intercepted by the team.
+---Represents team-level pass interception statistics in PES 6.
 local MatchPassesCut = {}
 MatchPassesCut.__index = MatchPassesCut
 
 setmetatable(MatchPassesCut, { __index = Data })
 
+---Creates a new `MatchPassesCut` instance.
+---@param o? table Optional initial table containing `address`.
+---@return MatchPassesCut
 function MatchPassesCut:new(o)
     o = o or {}
     setmetatable(o, self)
@@ -2145,21 +2460,32 @@ function MatchPassesCut:getSimpleName()
     return "MatchPassesCut"
 end
 
+---Reads total opponent passes intercepted by the team (field index 1).
+---@return integer
 function MatchPassesCut:getNumberOfPassesCut()
     return self.address:readFieldByIndex(1)
 end
 
 return MatchPassesCut
-
 end
 
 package.preload["MatchPossessionZone"] = function(...)
+---@diagnostic disable: duplicate-doc-field
+
 local Data = require("Data")
+
+---@class MatchPossessionZone : Data
+---@field address Address Memory address wrapper pointing to the team's possession zone counter.
+---@field number integer Ball possession count/touches recorded in a specific pitch zone for the team.
+---Represents team-level ball possession count within a pitch zone in PES 6.
 local MatchPossessionZone = {}
 MatchPossessionZone.__index = MatchPossessionZone
 
 setmetatable(MatchPossessionZone, { __index = Data })
 
+---Creates a new `MatchPossessionZone` instance.
+---@param o? table Optional initial table containing `address`.
+---@return MatchPossessionZone
 function MatchPossessionZone:new(o)
     o = o or {}
     setmetatable(o, self)
@@ -2177,24 +2503,30 @@ function MatchPossessionZone:getSimpleName()
     return "MatchPossessionZone"
 end
 
+---Reads the possession count recorded for the zone (field index 1).
+---@return integer
 function MatchPossessionZone:getNumber()
     return self.address:readFieldByIndex(1)
 end
 
 return MatchPossessionZone
-
 end
 
 package.preload["MatchResultsAway"] = function(...)
+---@diagnostic disable: duplicate-doc-field
+
 local Data = require("Data")
 local MatchStats = require("MatchStats")
 
+---@class MatchResultsAway : Data
+---@field matchStats MatchStats Detailed match statistics and heatmaps for the away team (`baseAddress = "010D0D8C"`).
+---Static entry point representing the away team's "Match Results" ("Resultados del partido - Visitante") statistics menu in PES 6.
 MatchResultsAway = {}
 MatchResultsAway.__index = MatchResultsAway
 
 setmetatable(MatchResultsAway, { __index = Data })
 
-MatchResultsAway.matchStats = MatchStats:new({baseAddress = "010D0D8C", side = "away"})
+MatchResultsAway.matchStats = MatchStats:new({ baseAddress = "010D0D8C", side = "away" })
 
 ---@see Data.setData
 function MatchResultsAway:setData()
@@ -2212,15 +2544,20 @@ return MatchResultsAway
 end
 
 package.preload["MatchResultsHome"] = function(...)
+---@diagnostic disable: duplicate-doc-field
+
 local Data = require("Data")
 local MatchStats = require("MatchStats")
 
+---@class MatchResultsHome : Data
+---@field matchStats MatchStats Detailed match statistics and heatmaps for the home team (`baseAddress = "010D0D50"`).
+---Static entry point representing the home team's "Match Results" ("Resultados del partido - Local") statistics menu in PES 6.
 MatchResultsHome = {}
 MatchResultsHome.__index = MatchResultsHome
 
 setmetatable(MatchResultsHome, { __index = Data })
 
-MatchResultsHome.matchStats = MatchStats:new({baseAddress = "010D0D50", side = "home"})
+MatchResultsHome.matchStats = MatchStats:new({ baseAddress = "010D0D50", side = "home" })
 
 ---@see Data.setData
 function MatchResultsHome:setData()
@@ -2238,12 +2575,25 @@ return MatchResultsHome
 end
 
 package.preload["MatchScoreBoard"] = function(...)
+---@diagnostic disable: duplicate-doc-field
+
 local Data = require("Data")
+
+---@class MatchScoreBoard : Data
+---@field address Address Memory address wrapper pointing to the team's scoring breakdown struct.
+---@field goals integer Total goals scored by the team.
+---@field penalties integer Goals scored from penalty kicks.
+---@field foulKick integer Goals scored directly from free kicks.
+---@field assists integer Total goal assists recorded for the team.
+---Represents team-level scoring and assist breakdown statistics in PES 6.
 local MatchScoreBoard = {}
 MatchScoreBoard.__index = MatchScoreBoard
 
 setmetatable(MatchScoreBoard, { __index = Data })
 
+---Creates a new `MatchScoreBoard` instance.
+---@param o? table Optional initial table containing `address`.
+---@return MatchScoreBoard
 function MatchScoreBoard:new(o)
     o = o or {}
     setmetatable(o, self)
@@ -2264,33 +2614,56 @@ function MatchScoreBoard:getSimpleName()
     return "MatchScoreBoard"
 end
 
+---Reads total goals scored by the team (field index 1).
+---@return integer
 function MatchScoreBoard:getGoals()
     return self.address:readFieldByIndex(1)
 end
 
+---Reads penalty kick goals scored by the team (field index 2).
+---@return integer
 function MatchScoreBoard:getPenalties()
     return self.address:readFieldByIndex(2)
 end
 
+---Reads direct free kick goals scored by the team (field index 3).
+---@return integer
 function MatchScoreBoard:getFoulKick()
     return self.address:readFieldByIndex(3)
 end
 
+---Reads total assists credited to the team (field index 4).
+---@return integer
 function MatchScoreBoard:getAssists()
     return self.address:readFieldByIndex(4)
 end
 
 return MatchScoreBoard
-
 end
 
 package.preload["MatchShotsOnGoal"] = function(...)
+---@diagnostic disable: duplicate-doc-field
+
 local Data = require("Data")
+
+---@class MatchShotsOnGoal : Data
+---@field address Address Memory address wrapper pointing to the team's shooting statistics struct.
+---@field shots integer Total shot attempts taken by the team.
+---@field shotsOnGoal integer Shots directed on target.
+---@field goalkeeperSaves integer Shots saved by the opposing goalkeeper.
+---@field inTheArea integer Shots taken from inside the penalty area.
+---@field header integer Headed shot attempts.
+---@field rightFoot integer Shot attempts taken with the right foot.
+---@field leftFoot integer Shot attempts taken with the left foot.
+---Represents team-level shooting breakdown statistics (total, on target, saves, box shots, and body part) in PES 6.
 local MatchShotsOnGoal = {}
 MatchShotsOnGoal.__index = MatchShotsOnGoal
 
 setmetatable(MatchShotsOnGoal, { __index = Data })
 
+---Creates a new `MatchShotsOnGoal` instance.
+---@param o? table Optional initial table containing `address`.
+---@return MatchShotsOnGoal
 function MatchShotsOnGoal:new(o)
     o = o or {}
     setmetatable(o, self)
@@ -2314,39 +2687,54 @@ function MatchShotsOnGoal:getSimpleName()
     return "MatchShotsOnGoal"
 end
 
+---Reads total shots taken by the team (field index 1).
+---@return integer
 function MatchShotsOnGoal:getShots()
     return self.address:readFieldByIndex(1)
 end
 
+---Reads shots on target (field index 2).
+---@return integer
 function MatchShotsOnGoal:getShotsOnGoal()
     return self.address:readFieldByIndex(2)
 end
 
+---Reads opposing goalkeeper saves against the team's shots (field index 3).
+---@return integer
 function MatchShotsOnGoal:getGoalkeeperSaves()
     return self.address:readFieldByIndex(3)
 end
 
+---Reads shots taken from inside the penalty box (field index 4).
+---@return integer
 function MatchShotsOnGoal:getInTheArea()
     return self.address:readFieldByIndex(4)
 end
 
+---Reads headed shots taken by the team (field index 5).
+---@return integer
 function MatchShotsOnGoal:getHeader()
     return self.address:readFieldByIndex(5)
 end
 
+---Reads right-footed shots taken by the team (field index 6).
+---@return integer
 function MatchShotsOnGoal:getRightFoot()
     return self.address:readFieldByIndex(6)
 end
 
+---Reads left-footed shots taken by the team (field index 7).
+---@return integer
 function MatchShotsOnGoal:getLeftFoot()
     return self.address:readFieldByIndex(7)
 end
 
 return MatchShotsOnGoal
-
 end
 
 package.preload["MatchStats"] = function(...)
+---@diagnostic disable: duplicate-doc-field
+
 local Data = require("Data")
 local Address = require("Address")
 local Math = require("Math")
@@ -2360,11 +2748,29 @@ local MatchPassesCut = require("MatchPassesCut")
 local MatchPossessionZone = require("MatchPossessionZone")
 local MatchScoreBoard = require("MatchScoreBoard")
 local MatchShotsOnGoal = require("MatchShotsOnGoal")
+
+---@class MatchStats : Data
+---@field baseAddress HexAddress Base hexadecimal memory address for the team's detailed match statistics block.
+---@field side "home"|"away" Team side identifier used to resolve side-specific heatmap offsets.
+---@field matchHeatmaps MatchHeatmaps Interval and tactical pitch heatmaps for the team.
+---@field matchCornerKick MatchCornerKick Corner kick statistics (total, left, right).
+---@field matchDribbling MatchDribbling Dribbling count and distance covered.
+---@field matchFoulKicks MatchFoulKicks Free kick breakdown (total, direct, indirect, passes, shots on goal).
+---@field matchFouls MatchFouls Fouls committed, offsides, yellow cards, and red cards.
+---@field matchPass MatchPass Passing statistics (total passes, crosses, completed passes).
+---@field matchPassesCut MatchPassesCut Opponent passes intercepted.
+---@field matchPossessionZone MatchPossessionZone Pitch zone ball possession counter.
+---@field matchScoreBoard MatchScoreBoard Scoring and assist breakdown (goals, penalties, free kicks, assists).
+---@field matchShotsOnGoal MatchShotsOnGoal Shooting breakdown (total, on target, saves, box shots, body part).
+---Aggregates all detailed team-level match statistics sub-modules for a single team (home or away) in PES 6.
 local MatchStats = {}
 MatchStats.__index = MatchStats
 
 setmetatable(MatchStats, { __index = Data })
 
+---Creates a new `MatchStats` instance and binds all statistical sub-schemas to offsets relative to `o.baseAddress`.
+---@param o? table Initial table containing `baseAddress` and `side` (`"home"` or `"away"`).
+---@return MatchStats
 function MatchStats:new(o)
     o = o or {}
     setmetatable(o, self)
@@ -2372,9 +2778,9 @@ function MatchStats:new(o)
     local offsetsHeatmap = {}
 
     if o.side == "home" then
-        offsetsHeatmap = {134, 296}
+        offsetsHeatmap = { 134, 296 }
     elseif o.side == "away" then
-        offsetsHeatmap = {164, 1196}
+        offsetsHeatmap = { 164, 1196 }
     end
 
     o.matchHeatmaps = Address:build(MatchHeatmaps, o.baseAddress, offsetsHeatmap, nil, 0)
@@ -2405,14 +2811,34 @@ return MatchStats
 end
 
 package.preload["MatchTacticalHeatmaps"] = function(...)
+---@diagnostic disable: duplicate-doc-field, duplicate-doc-alias
+
 local Data = require("Data")
 local Math = require("Math")
 
+---@alias TacticalArrow { startX: number, startY: number, endX: number, endY: number }
+
+---@class MatchTacticalHeatmaps : Data
+---@field address Address Memory address wrapper pointing to the team's offensive and defensive zone arrays.
+---@field throwInCountAddr Address Pointer address wrapper for the team's throw-in counter.
+---@field throwInArrayAddr Address Pointer address wrapper for the team's throw-in arrow coordinate floats (up to 10 visible arrows).
+---@field freeKickCountAddr Address Pointer address wrapper for the team's free-kick counter.
+---@field freeKickArrayAddr Address Pointer address wrapper for the team's free-kick arrow coordinate floats (up to 10 visible arrows).
+---@field offensiveZone integer[] 18-zone array representing ball/attacking activity in the offensive zones.
+---@field defensiveZone integer[] 18-zone array representing defensive activity/recoveries in the defensive zones.
+---@field throwInCount integer Total number of throw-ins recorded for the team.
+---@field freeKickCount integer Total number of free kicks recorded for the team.
+---@field throwIn TacticalArrow[] List of up to 10 most recent throw-in trajectory arrows (`{ startX, startY, endX, endY }`).
+---@field freeKick TacticalArrow[] List of up to 10 most recent free-kick trajectory arrows (`{ startX, startY, endX, endY }`).
+---Represents team-level tactical heatmaps (18-zone offensive/defensive grids and set-piece trajectory arrows) in PES 6.
 local MatchTacticalHeatmaps = {}
 MatchTacticalHeatmaps.__index = MatchTacticalHeatmaps
 
 setmetatable(MatchTacticalHeatmaps, { __index = Data })
 
+---Creates a new `MatchTacticalHeatmaps` instance.
+---@param o? table Optional initial table containing `address` and set-piece pointer `Address` fields.
+---@return MatchTacticalHeatmaps
 function MatchTacticalHeatmaps:new(o)
     o = o or {}
     setmetatable(o, self)
@@ -2443,16 +2869,34 @@ function MatchTacticalHeatmaps:getSimpleName()
     return "MatchTacticalHeatmaps"
 end
 
+---Reads the 18-zone offensive activity array (field index 1).
+---@return integer[]
 function MatchTacticalHeatmaps:getOffensiveZone()
     local address = self.address:addOffsetToAddress(1)
+
+    if not address then
+        return {}
+    end
+
     return self:getArrayFromAddress(address, 18, 1, 1)
 end
 
+---Reads the 18-zone defensive activity array (field index 2).
+---@return integer[]
 function MatchTacticalHeatmaps:getDefensiveZone()
     local address = self.address:addOffsetToAddress(2)
+
+    if not address then
+        return {}
+    end
+
     return self:getArrayFromAddress(address, 18, 1, 1)
 end
 
+---Reads the total set-piece count from `countAddr` and dynamically configures `arrayAddr` offsets and float types for up to 10 visible arrows (`4 floats` per arrow).
+---@param countAddr Address Address wrapper holding the total event count.
+---@param arrayAddr Address Address wrapper to configure for reading float coordinates.
+---@return integer totalCount Total set-piece count read from memory.
 function MatchTacticalHeatmaps:prepareArrowsAddress(countAddr, arrayAddr)
     local totalCount = countAddr:readFieldByIndex(1) or 0
     local visibleCount = Math.clamp(totalCount, 0, 10)
@@ -2464,14 +2908,21 @@ function MatchTacticalHeatmaps:prepareArrowsAddress(countAddr, arrayAddr)
     return totalCount
 end
 
+---Reads total throw-ins and prepares `self.throwInArrayAddr` to read arrow coordinates.
+---@return integer
 function MatchTacticalHeatmaps:getThrowInCount()
     return self:prepareArrowsAddress(self.throwInCountAddr, self.throwInArrayAddr)
 end
 
+---Reads total free kicks and prepares `self.freeKickArrayAddr` to read arrow coordinates.
+---@return integer
 function MatchTacticalHeatmaps:getFreeKickCount()
     return self:prepareArrowsAddress(self.freeKickCountAddr, self.freeKickArrayAddr)
 end
 
+---Reads all prepared 4-float trajectory vectors (`startX`, `startY`, `endX`, `endY`) from `arrayAddr`.
+---@param arrayAddr Address Configured address wrapper pointing to the float coordinate buffer.
+---@return TacticalArrow[] arrows List of arrow coordinate structs.
 function MatchTacticalHeatmaps:readPreparedArrows(arrayAddr)
     local arrows = {}
     local visibleCount = #arrayAddr.offset / 4
@@ -2489,10 +2940,14 @@ function MatchTacticalHeatmaps:readPreparedArrows(arrayAddr)
     return arrows
 end
 
+---Reads the list of throw-in trajectory arrows.
+---@return TacticalArrow[]
 function MatchTacticalHeatmaps:getThrowIn()
     return self:readPreparedArrows(self.throwInArrayAddr)
 end
 
+---Reads the list of free-kick trajectory arrows.
+---@return TacticalArrow[]
 function MatchTacticalHeatmaps:getFreeKick()
     return self:readPreparedArrows(self.freeKickArrayAddr)
 end
@@ -2501,10 +2956,18 @@ return MatchTacticalHeatmaps
 end
 
 package.preload["PossessionHistory"] = function(...)
+---@diagnostic disable: duplicate-doc-field
+
 local Data = require("Data")
 local Address = require("Address")
 local TeamPossessionHistory = require("TeamPossessionHistory")
 local PossessionHistoryArea = require("PossessionHistoryArea")
+
+---@class PossessionHistory : Data
+---@field home TeamPossessionHistory Ball possession percentages and interval timeline history for the home team.
+---@field away TeamPossessionHistory Ball possession percentages and interval timeline history for the away team.
+---@field area PossessionHistoryArea Spatial 48-zone pitch possession distribution across the 10 match intervals.
+---Aggregates team ball possession percentages, interval history, and spatial zone possession for the match in PES 6.
 local PossessionHistory = {}
 PossessionHistory.__index = PossessionHistory
 
@@ -2541,12 +3004,22 @@ return PossessionHistory
 end
 
 package.preload["PossessionHistoryArea"] = function(...)
+---@diagnostic disable: duplicate-doc-field
+
 local Data = require("Data")
+
+---@class PossessionHistoryArea : Data
+---@field address Address Memory address wrapper pointing to the 480-element ball possession area buffer.
+---@field area integer[] Flat 480-value array representing 48 full-pitch zones (24 per half) across 10 consecutive match intervals (`0–15`, `15–30`, `30–45`, `45–60`, `60–75`, `75–90`, `0–45`, `45–90`, `90–105`, `105–120`).
+---Represents spatial ball possession distribution across 48 pitch zones segmented over 10 match intervals in PES 6.
 local PossessionHistoryArea = {}
 PossessionHistoryArea.__index = PossessionHistoryArea
 
 setmetatable(PossessionHistoryArea, { __index = Data })
 
+---Creates a new `PossessionHistoryArea` instance.
+---@param o? table Optional initial table containing `address`.
+---@return PossessionHistoryArea
 function PossessionHistoryArea:new(o)
     o = o or {}
     setmetatable(o, self)
@@ -2563,18 +3036,31 @@ function PossessionHistoryArea:getSimpleName()
     return "PossessionHistoryArea"
 end
 
+---Reads the 480-value possession zone array (10 intervals × 48 zones, 2 bytes per entry) from field index 1.
+---@return integer[]
 function PossessionHistoryArea:getArea()
-    return self:getArrayFromAddress(self.address:addOffsetToAddress(1), 480, 2, 2)
+    local address = self.address:addOffsetToAddress(1)
+    if not address then
+        return {}
+    end
+
+    return self:getArrayFromAddress(address, 480, 2, 2)
 end
 
 return PossessionHistoryArea
 end
 
 package.preload["ShotsOnGoal"] = function(...)
+---@diagnostic disable: duplicate-doc-field
+
 local Data = require("Data")
 local Address = require("Address")
 local TeamShotsOnGoal = require("TeamShotsOnGoal")
 
+---@class ShotsOnGoal : Data
+---@field home TeamShotsOnGoal Detailed shot sequences and pitch coordinates for the home team.
+---@field away TeamShotsOnGoal Detailed shot sequences and pitch coordinates for the away team.
+---Aggregates detailed shot-on-goal play-by-play sequences for both home and away teams in PES 6.
 local ShotsOnGoal = {}
 ShotsOnGoal.__index = ShotsOnGoal
 
@@ -2615,9 +3101,15 @@ return ShotsOnGoal
 end
 
 package.preload["Substitutions"] = function(...)
+---@diagnostic disable: duplicate-doc-field
+
 local Data = require("Data")
 local TeamSubstitutionsList = require("TeamSubstitutionsList")
 
+---@class Substitutions : Data
+---@field home TeamSubstitutionsList Substitution records for the home team.
+---@field away TeamSubstitutionsList Substitution records for the away team.
+---Aggregates substitution histories for both home and away teams in PES 6.
 local Substitutions = {}
 Substitutions.__index = Substitutions
 
@@ -2646,13 +3138,25 @@ return Substitutions
 end
 
 package.preload["TeamCardList"] = function(...)
+---@diagnostic disable: duplicate-doc-field
+
 local Data = require("Data")
 local TeamCardListItem = require("TeamCardListItem")
+
+---@class TeamCardList : Data
+---@field address Address Memory address wrapper pointing to the team's disciplinary cards struct.
+---@field totalCards integer Total number of yellow and red cards received by the team.
+---@field cards integer[][] Raw 2D array of 3-byte card entries (`{ minute, card, player }`) read from memory.
+---@field items TeamCardListItem[] Structured list of `TeamCardListItem` objects mapped from `cards`.
+---Reads and structures the disciplinary card list (yellow and red cards) for a single team in PES 6.
 local TeamCardList = {}
 TeamCardList.__index = TeamCardList
 
 setmetatable(TeamCardList, { __index = Data })
 
+---Creates a new `TeamCardList` instance.
+---@param o? table Optional initial table containing `address`.
+---@return TeamCardList
 function TeamCardList:new(o)
     o = o or {}
     setmetatable(o, self)
@@ -2672,14 +3176,20 @@ function TeamCardList:getSimpleName()
     return "TeamCardList"
 end
 
+---Reads the total number of cards recorded for the team (field index 1).
+---@return integer totalCards Total cards count.
 function TeamCardList:getTotalCards()
     return self.address:readFieldByIndex(1)
 end
 
+---Reads the raw 2D array of card entries from `self.address.address`.
+---@return integer[][] cards Raw list of `{ minute, card, player }` byte arrays.
 function TeamCardList:getCards()
     return self:getDoubleArrayFromAddress(self.address.address, self:getTotalCards(), 4, 1, 3)
 end
 
+---Converts the raw `self.cards` matrix into an array of `TeamCardListItem` instances.
+---@return TeamCardListItem[] items Structured card entries.
 function TeamCardList:getItems()
     local arr = {}
     local len = self.totalCards
@@ -2697,16 +3207,26 @@ function TeamCardList:getItems()
 end
 
 return TeamCardList
-
 end
 
 package.preload["TeamCardListItem"] = function(...)
+---@diagnostic disable: duplicate-doc-field
+
 local Data = require("Data")
+
+---@class TeamCardListItem : Data
+---@field minute integer Raw minute byte (`0–255`) when the card was shown. Bits `0–6` (`value & 0x7F`) hold the base minute; if the most significant bit (`0x80` / `128`) is `1`, the card was shown during added/stoppage time.
+---@field card integer Card type code in PES 6 (`39` = yellow card, `38` = second yellow / red card, `37` = straight red card).
+---@field player integer Player identifier (`ID`) who received the card (direct ID without team bitmask, as home and away card lists are stored separately in memory).
+---Represents a single disciplinary card entry (yellow, second yellow, or straight red) for a team in PES 6.
 local TeamCardListItem = {}
 TeamCardListItem.__index = TeamCardListItem
 
 setmetatable(TeamCardListItem, { __index = Data })
 
+---Creates a new `TeamCardListItem` instance.
+---@param o? table Optional initial table containing `minute`, `card`, and `player`.
+---@return TeamCardListItem
 function TeamCardListItem:new(o)
     o = o or {}
     setmetatable(o, self)
@@ -2723,12 +3243,23 @@ return TeamCardListItem
 end
 
 package.preload["TeamGoalscorerItem"] = function(...)
+---@diagnostic disable: duplicate-doc-field
+
 local Data = require("Data")
+
+---@class TeamGoalscorerItem : Data
+---@field player integer Direct player identifier (`ID`) who scored the goal(s) (no team bitmask, as home and away scorers are stored separately in memory).
+---@field goalCount integer Total number of goals scored by this player during the match.
+---@field minutes integer[] Array of raw minute bytes (`0–255`) for each goal scored by the player. For each element, bits `0–6` (`value & 0x7F`) hold the base minute; if the most significant bit (`0x80` / `128`) is `1`, the goal was scored during added/stoppage time.
+---Represents a single goalscorer and their goal timestamps for a team in PES 6.
 local TeamGoalscorerItem = {}
 TeamGoalscorerItem.__index = TeamGoalscorerItem
 
 setmetatable(TeamGoalscorerItem, { __index = Data })
 
+---Creates a new `TeamGoalscorerItem` instance.
+---@param o? table Optional initial table containing `player`, `goalCount`, and `minutes`.
+---@return TeamGoalscorerItem
 function TeamGoalscorerItem:new(o)
     o = o or {}
     setmetatable(o, self)
@@ -2745,13 +3276,27 @@ return TeamGoalscorerItem
 end
 
 package.preload["TeamGoalscorerList"] = function(...)
+---@diagnostic disable: duplicate-doc-field
+
 local Data = require("Data")
 local TeamGoalscorerItem = require("TeamGoalscorerItem")
+
+---@class TeamGoalscorerList : Data
+---@field address Address Memory address wrapper pointing to the team's goalscorers count, player IDs, goal counts, and goal minutes blocks.
+---@field scorersCount integer Total number of distinct players who scored for the team.
+---@field players integer[] Parallel array of player IDs corresponding to each scorer (`length = scorersCount`).
+---@field goalCounts integer[] Parallel array of goal totals scored by each player (`length = scorersCount`).
+---@field minutes integer[][] Parallel 2D array where `minutes[i]` holds the raw minute bytes for all goals scored by `players[i]`.
+---@field goalscorers TeamGoalscorerItem[] Structured list of `TeamGoalscorerItem` objects combining `players`, `goalCounts`, and `minutes`.
+---Reads and structures the list of goalscorers and their goal minutes for a single team in PES 6.
 local TeamGoalscorerList = {}
 TeamGoalscorerList.__index = TeamGoalscorerList
 
 setmetatable(TeamGoalscorerList, { __index = Data })
 
+---Creates a new `TeamGoalscorerList` instance.
+---@param o? table Optional initial table containing `address`.
+---@return TeamGoalscorerList
 function TeamGoalscorerList:new(o)
     o = o or {}
     setmetatable(o, self)
@@ -2773,20 +3318,45 @@ function TeamGoalscorerList:getSimpleName()
     return "TeamGoalscorerList"
 end
 
+---Reads the total number of distinct goalscorers for the team (field index 1).
+---@return integer scorersCount Number of players who scored.
 function TeamGoalscorerList:getScorersCount()
     return self.address:readFieldByIndex(1)
 end
 
+---Reads the flat array of scorer player IDs (field index 2).
+---@return integer[] players List of player IDs.
 function TeamGoalscorerList:getPlayers()
-    return self:getArrayFromAddress(self.address:addOffsetToAddress(2), self.scorersCount, 1, 1)
+    local address = self.address:addOffsetToAddress(2)
+
+    if not address then
+        return {}
+    end
+
+    return self:getArrayFromAddress(address, self.scorersCount, 1, 1)
 end
 
+---Reads the flat array of goal counts per scorer (field index 3).
+---@return integer[] goalCounts Number of goals scored by each corresponding player.
 function TeamGoalscorerList:getGoalCounts()
-    return self:getArrayFromAddress(self.address:addOffsetToAddress(3), self.scorersCount, 1, 1)
+    local address = self.address:addOffsetToAddress(2)
+
+    if not address then
+        return {}
+    end
+
+    return self:getArrayFromAddress(address, self.scorersCount, 1, 1)
 end
 
+---Reads the 2D array of goal minute bytes for each scorer (field index 4, spaced by 10-byte intervals per player).
+---@return integer[][] minutes Matrix of raw goal minute bytes per scorer.
 function TeamGoalscorerList:getMinutes()
     local address = self.address:addOffsetToAddress(4)
+
+    if not address then
+        return {}
+    end
+
     local len = self.scorersCount
     local interval = 10
     local typeValue = 1
@@ -2801,6 +3371,8 @@ function TeamGoalscorerList:getMinutes()
     return arr
 end
 
+---Combines the parallel `players`, `goalCounts`, and `minutes` arrays into `TeamGoalscorerItem` instances.
+---@return TeamGoalscorerItem[] goalscorers Structured goalscorer entries.
 function TeamGoalscorerList:getGoalscorers()
     local arr = {}
     local len = self.scorersCount
@@ -2817,16 +3389,28 @@ function TeamGoalscorerList:getGoalscorers()
 end
 
 return TeamGoalscorerList
-
 end
 
 package.preload["TeamPossessionHistory"] = function(...)
+---@diagnostic disable: duplicate-doc-field
+
 local Data = require("Data")
+
+---@class TeamPossessionHistory : Data
+---@field address Address Memory address wrapper pointing to the team's possession percentages (`+0`) and timeline history (`+20`/`+130`).
+---@field side "home"|"away" Team side identifier used to compute total ball possession percentage.
+---@field percentages integer[] 10-element array of team possession percentages across match intervals (`0–15`, `15–30`, `30–45`, `45–60`, `60–75`, `75–90`, `0–45`, `45–90`, `90–105`, `105–120`).
+---@field history integer[] 60-element array representing possession percentages across 6 horizontal pitch lanes (top-to-bottom bands) for each of the 10 match intervals (`6 lanes × 10 intervals`).
+---@field totalPercentage integer Overall match ball possession percentage (`0–100`) for the team.
+---Represents ball possession percentages and match timeline history for a single team (home or away) in PES 6.
 local TeamPossessionHistory = {}
 TeamPossessionHistory.__index = TeamPossessionHistory
 
 setmetatable(TeamPossessionHistory, { __index = Data })
 
+---Creates a new `TeamPossessionHistory` instance.
+---@param o? table Optional initial table containing `address` and `side`.
+---@return TeamPossessionHistory
 function TeamPossessionHistory:new(o)
     o = o or {}
     setmetatable(o, self)
@@ -2845,6 +3429,8 @@ function TeamPossessionHistory:getSimpleName()
     return "TeamPossessionHistory"
 end
 
+---Calculates overall team ball possession percentage (`0–100`) from `pes6.exe+CD04BA` based on `self.side`.
+---@return integer
 function TeamPossessionHistory:getTotalPercentage()
     local localPercentage = readByte("pes6.exe+CD04BA") or 0
 
@@ -2857,21 +3443,63 @@ function TeamPossessionHistory:getTotalPercentage()
     end
 end
 
+---Reads the 10 interval possession percentages for the team (field index 1).
+---@return integer[]
 function TeamPossessionHistory:getPercentages()
-    return self:getArrayFromAddress(self.address:addOffsetToAddress(1), 10, 1, 1)
+    local address = self.address:addOffsetToAddress(1)
+    if not address then
+        return {}
+    end
+
+    return self:getArrayFromAddress(address, 10, 1, 1)
 end
 
+---Reads the 60-point possession timeline history array for the team (field index 2).
+---@return integer[]
 function TeamPossessionHistory:getHistory()
-    return self:getArrayFromAddress(self.address:addOffsetToAddress(2), 60, 2, 1)
+    local address = self.address:addOffsetToAddress(2)
+    if not address then
+        return {}
+    end
+
+    return self:getArrayFromAddress(address, 60, 2, 1)
 end
 
 return TeamPossessionHistory
 end
 
 package.preload["TeamShotsOnGoal"] = function(...)
+---@diagnostic disable: duplicate-doc-field, duplicate-doc-alias
+
 local Data = require("Data")
 local Address = require("Address")
 
+---@alias ShotStep { team: integer, playerId: integer, playerPosition: integer, flag: integer, actionType: integer, startX: number, startY: number, endX: number, endY: number, targetX: number, targetY: number }
+---Single touch/action node inside a shot buildup sequence (`32 bytes` per step):
+---* `team`: `0` = Home, `1` = Away.
+---* `playerId`: Player ID matching `MatchPlayers`.
+---* `playerPosition`: `0` = GK (`PT`), `1` = DF (`DE`), `2` = MF (`ME`), `3` = FW (`DL`).
+---* `flag`: Contact/dribble state flag.
+---* `actionType`: Action code (low pass, shot, loose ball, etc.).
+---* `startX`, `startY`, `endX`, `endY`, `targetX`, `targetY`: Pitch float coordinates for the ball trajectory.
+
+---@alias ShotRecord { shooterNodeIndex: integer, assistNodeIndex: integer, homeScore: integer, awayScore: integer, distance: integer, minute: integer, stepsCount: integer, steps: ShotStep[] }
+---Detailed shot event record (`12 bytes` header + dynamic `steps` array):
+---* `shooterNodeIndex`: 0-based index into `steps` identifying the shooter's action node.
+---* `assistNodeIndex`: 0-based index into `steps` identifying the assister's action node.
+---* `homeScore`, `awayScore`: Match score at the moment of the shot.
+---* `distance`: Shot distance to goal.
+---* `minute`: Match minute when the shot occurred.
+---* `stepsCount`: Number of buildup nodes in `steps`.
+---* `steps`: Ordered list of `ShotStep` nodes leading up to and including the shot.
+
+---@class TeamShotsOnGoal : Data
+---@field address Address Memory address wrapper pointing to the shared match shots buffer (`pes6.exe+CD31F4`).
+---@field countAddr Address Memory address wrapper pointing to the total match shots counter (`pes6.exe+CD31F0`).
+---@field side "home"|"away" Team side identifier used to filter shots belonging to this team.
+---@field shots ShotRecord[] Filtered list of shot records taken by the team.
+---@field totalShots integer Total number of shots taken by the team (`#self.shots`).
+---Filters and decodes play-by-play shot sequences (including buildup passes and ball coordinates) for a single team in PES 6.
 local TeamShotsOnGoal = {}
 TeamShotsOnGoal.__index = TeamShotsOnGoal
 
@@ -2882,6 +3510,9 @@ local SIDE_TO_TEAM_FLAG = {
     away = 1
 }
 
+---Creates a new `TeamShotsOnGoal` instance.
+---@param o? table Optional initial table containing `address`, `countAddr`, and `side`.
+---@return TeamShotsOnGoal
 function TeamShotsOnGoal:new(o)
     o = o or {}
     setmetatable(o, self)
@@ -2902,6 +3533,10 @@ function TeamShotsOnGoal:getSimpleName()
     return "TeamShotsOnGoal"
 end
 
+---Reads the 32-byte buildup action nodes (`stepsCount` entries) starting at `stepsPtrDec`.
+---@param stepsPtrDec integer Decimal memory pointer to the shot's step array.
+---@param stepsCount integer Number of buildup steps to read.
+---@return ShotStep[] steps Ordered list of buildup nodes.
 function TeamShotsOnGoal:buildShotSteps(stepsPtrDec, stepsCount)
     local steps = {}
     local stepsBaseHex = string.format("%X", stepsPtrDec)
@@ -2927,12 +3562,13 @@ function TeamShotsOnGoal:buildShotSteps(stepsPtrDec, stepsCount)
             targetX        = stepAddr:readFieldByIndex(10),
             targetY        = stepAddr:readFieldByIndex(11)
         })
-
     end
 
     return steps
 end
 
+---Iterates through all recorded match shots and returns only those taken by `self.side`.
+---@return ShotRecord[] shotsList Filtered shot records for the team.
 function TeamShotsOnGoal:getShots()
     local shotsList = {}
     local targetTeamFlag = SIDE_TO_TEAM_FLAG[self.side] or 0
@@ -2975,9 +3611,24 @@ return TeamShotsOnGoal
 end
 
 package.preload["TeamSubstitutionsList"] = function(...)
+---@diagnostic disable: duplicate-doc-field, duplicate-doc-alias
+
 local Data = require("Data")
 local Address = require("Address")
 
+---@alias SubstitutionRecord { slot: integer, playerInId: integer, playerOutId: integer, minute: integer }
+---Single substitution entry (`8-byte` stride, up to `6` slots per team):
+---* `slot`: 0-based substitution slot index (`0–5`).
+---* `playerInId`: Direct player ID entering the pitch (`255` indicates empty/invalid slot).
+---* `playerOutId`: Direct player ID leaving the pitch (`255` indicates empty/invalid slot).
+---* `minute`: Raw minute byte (`0–255`). Bits `0–6` (`value & 0x7F`) hold the base minute; if the most significant bit (`0x80` / `128`) is `1`, the substitution occurred during added/stoppage time.
+
+---@class TeamSubstitutionsList : Data
+---@field countAddress Address Memory address wrapper pointing to the team's substitution counter (`1 byte`).
+---@field listAddress Address Memory address wrapper pointing to the team's substitution slots array (`6 slots × 8-byte stride`).
+---@field totalSubstitutions integer Number of substitutions performed by the team (clamped to `0–6`).
+---@field substitutions SubstitutionRecord[] Ordered list of valid substitution records for the team.
+---Reads and structures the substitution history for a single team (home or away) in PES 6.
 local TeamSubstitutionsList = {}
 TeamSubstitutionsList.__index = TeamSubstitutionsList
 
@@ -2999,6 +3650,10 @@ for i = 0, MAX_SLOTS - 1 do
     table.insert(ALL_SIZES, 1)
 end
 
+---Creates a new `TeamSubstitutionsList` instance bound to the given counter and list memory addresses.
+---@param countAddrStr HexAddress Memory address storing the team's substitution count.
+---@param listBaseAddrStr HexAddress Base memory address of the team's substitution slots buffer.
+---@return TeamSubstitutionsList
 function TeamSubstitutionsList:new(countAddrStr, listBaseAddrStr)
     local instance = setmetatable({}, TeamSubstitutionsList)
     instance.countAddress = Address:create(countAddrStr, { 0 }, { 1 })
@@ -3052,19 +3707,22 @@ return TeamSubstitutionsList
 end
 
 package.preload["IndividualMatchData"] = function(...)
+---@diagnostic disable: duplicate-doc-field
+
 local Data = require("Data")
 local TeamIndividualMatchDataList = require("TeamIndividualMatchDataList")
 
-local IndividualMatchData = {
-    home = {},
-    away = {}
-}
+---@class IndividualMatchData : Data
+---@field home TeamIndividualMatchDataList Individual match statistics for all participating home team players (`baseAddress = "010CF63E"`).
+---@field away TeamIndividualMatchDataList Individual match statistics for all participating away team players (`baseAddress = "010CFD8E"`).
+---Aggregates per-player individual match performance and statistics for both home and away teams in PES 6.
+local IndividualMatchData = {}
 IndividualMatchData.__index = IndividualMatchData
 
 setmetatable(IndividualMatchData, { __index = Data })
 
-IndividualMatchData.home = TeamIndividualMatchDataList:new({baseAddress = "010CF63E", side = "home"})
-IndividualMatchData.away = TeamIndividualMatchDataList:new({baseAddress = "010CFD8E", side = "away"})
+IndividualMatchData.home = TeamIndividualMatchDataList:new({ baseAddress = "010CF63E", side = "home" })
+IndividualMatchData.away = TeamIndividualMatchDataList:new({ baseAddress = "010CFD8E", side = "away" })
 
 ---@see Data.setData
 function IndividualMatchData:setData()
@@ -3086,12 +3744,24 @@ return IndividualMatchData
 end
 
 package.preload["MatchPlayerCornerKick"] = function(...)
+---@diagnostic disable: duplicate-doc-field
+
 local Data = require("Data")
+
+---@class MatchPlayerCornerKick : Data
+---@field address Address Memory address wrapper pointing to the player's bit-packed corner kick statistics struct.
+---@field cornerKickTotal integer Total corner kicks taken by the player.
+---@field cornerKickLeft integer Corner kicks taken by the player from the left side.
+---@field cornerKickRight integer Corner kicks taken by the player from the right side.
+---Represents individual player-level corner kick statistics (total, left, and right) in PES 6.
 local MatchPlayerCornerKick = {}
 MatchPlayerCornerKick.__index = MatchPlayerCornerKick
 
 setmetatable(MatchPlayerCornerKick, { __index = Data })
 
+---Creates a new `MatchPlayerCornerKick` instance.
+---@param o? table Optional initial table containing `address`.
+---@return MatchPlayerCornerKick
 function MatchPlayerCornerKick:new(o)
     o = o or {}
     setmetatable(o, self)
@@ -3111,14 +3781,20 @@ function MatchPlayerCornerKick:getSimpleName()
     return "MatchPlayerCornerKick"
 end
 
+---Reads total corner kicks taken by the player from field index 1 (ignoring parity bit 2).
+---@return integer
 function MatchPlayerCornerKick:getCornerKickTotal()
     return self:readBaseValueIgnoringParity2(1)
 end
 
+---Reads left-side corner kicks taken by the player across field indices 3 and 4 (64-step bit pattern).
+---@return integer
 function MatchPlayerCornerKick:getCornerKickLeft()
     return self:readBaseValueBasedOnPattern64(3, 4)
 end
 
+---Reads right-side corner kicks taken by the player across field indices 2 and 3 (parity-based bit pattern).
+---@return integer
 function MatchPlayerCornerKick:getCornerKickRight()
     return self:readBaseValueBasedOnParity(2, 3)
 end
@@ -3127,12 +3803,23 @@ return MatchPlayerCornerKick
 end
 
 package.preload["MatchPlayerDribbling"] = function(...)
+---@diagnostic disable: duplicate-doc-field
+
 local Data = require("Data")
+
+---@class MatchPlayerDribbling : Data
+---@field address Address Memory address wrapper pointing to the player's dribbling statistics struct.
+---@field number integer Total number of dribbles performed by the player.
+---@field distanceTraveled number Total distance traveled by the player while dribbling the ball (in meters).
+---Represents individual player-level dribbling statistics (dribble count and distance covered) in PES 6.
 local MatchPlayerDribbling = {}
 MatchPlayerDribbling.__index = MatchPlayerDribbling
 
 setmetatable(MatchPlayerDribbling, { __index = Data })
 
+---Creates a new `MatchPlayerDribbling` instance.
+---@param o? table Optional initial table containing `address`.
+---@return MatchPlayerDribbling
 function MatchPlayerDribbling:new(o)
     o = o or {}
     setmetatable(o, self)
@@ -3151,10 +3838,14 @@ function MatchPlayerDribbling:getSimpleName()
     return "MatchPlayerDribbling"
 end
 
+---Reads total dribbles performed by the player (field index 1).
+---@return integer
 function MatchPlayerDribbling:getNumber()
     return self.address:readFieldByIndex(1)
 end
 
+---Reads total distance covered while dribbling across field indices 2 and 3 (encoded float pattern).
+---@return number
 function MatchPlayerDribbling:getDistanceTraveled()
     return self:readBaseValueBasedOnFloatPattern(2, 3)
 end
@@ -3163,12 +3854,26 @@ return MatchPlayerDribbling
 end
 
 package.preload["MatchPlayerFoulKicks"] = function(...)
+---@diagnostic disable: duplicate-doc-field
+
 local Data = require("Data")
+
+---@class MatchPlayerFoulKicks : Data
+---@field address Address Memory address wrapper pointing to the player's bit-packed free kick statistics struct.
+---@field numberOfFoulKick integer Total free kicks taken by the player.
+---@field directFoulKick integer Direct free kicks taken by the player.
+---@field pass integer Free kicks played as a pass by the player.
+---@field shotsOnGoal integer Free kicks taken by the player resulting in a shot on target.
+---@field indirectFoulKick integer Indirect free kicks taken by the player.
+---Represents individual player-level free kick statistics (total, direct, indirect, passes, and shots on goal) in PES 6.
 local MatchPlayerFoulKicks = {}
 MatchPlayerFoulKicks.__index = MatchPlayerFoulKicks
 
 setmetatable(MatchPlayerFoulKicks, { __index = Data })
 
+---Creates a new `MatchPlayerFoulKicks` instance.
+---@param o? table Optional initial table containing `address`.
+---@return MatchPlayerFoulKicks
 function MatchPlayerFoulKicks:new(o)
     o = o or {}
     setmetatable(o, self)
@@ -3178,11 +3883,11 @@ end
 
 ---@see Data.setData
 function MatchPlayerFoulKicks:setData()
-  self.numberOfFoulKick = self:getNumberOfFoulKick()
-  self.directFoulKick = self:getDirectFoulKick()
-  self.pass = self:getPass()
-  self.shotsOnGoal = self:getShotsOnGoal()
-  self.indirectFoulKick = self:getIndirectFoulKick()
+    self.numberOfFoulKick = self:getNumberOfFoulKick()
+    self.directFoulKick = self:getDirectFoulKick()
+    self.pass = self:getPass()
+    self.shotsOnGoal = self:getShotsOnGoal()
+    self.indirectFoulKick = self:getIndirectFoulKick()
 end
 
 ---@see Root.getSimpleName
@@ -3190,22 +3895,32 @@ function MatchPlayerFoulKicks:getSimpleName()
     return "MatchPlayerFoulKicks"
 end
 
+---Reads total free kicks taken by the player from field index 1 (ignoring parity bit).
+---@return integer
 function MatchPlayerFoulKicks:getNumberOfFoulKick()
     return self:readBaseValueIgnoringParity(1)
 end
 
+---Reads direct free kicks taken by the player from field index 2 (ignoring parity bit).
+---@return integer
 function MatchPlayerFoulKicks:getDirectFoulKick()
     return self:readBaseValueIgnoringParity(2)
 end
 
+---Reads free kicks played as a pass across field indices 2 and 3 (parity-based bit pattern).
+---@return integer
 function MatchPlayerFoulKicks:getPass()
     return self:readBaseValueBasedOnParity(2, 3)
 end
 
+---Reads free kicks resulting in a shot on target across field indices 3 and 4 (32-step bit pattern).
+---@return integer
 function MatchPlayerFoulKicks:getShotsOnGoal()
     return self:readBaseValueBasedOnPattern32(3, 4)
 end
 
+---Reads indirect free kicks taken by the player from field index 4 (ignoring parity bit 8).
+---@return integer
 function MatchPlayerFoulKicks:getIndirectFoulKick()
     return self:readBaseValueIgnoringParity8(4)
 end
@@ -3214,13 +3929,28 @@ return MatchPlayerFoulKicks
 end
 
 package.preload["MatchPlayerFouls"] = function(...)
+---@diagnostic disable: duplicate-doc-field
+
 local Data = require("Data")
 local Bit = require("Bit")
+
+---@class MatchPlayerFouls : Data
+---@field address Address Memory address wrapper pointing to the player's bit-packed fouls, offsides, and disciplinary cards struct.
+---@field fouls integer Total fouls committed by the player.
+---@field directFouls integer Fouls committed by the player resulting in a direct free kick.
+---@field indirectFouls integer Fouls committed by the player resulting in an indirect free kick.
+---@field offside integer Total offside calls against the player (decoded across field indices 3 and 4).
+---@field yellowCards integer Total yellow cards received by the player (upper nibble of field index 4).
+---@field redCards integer Red card indicator for the player (`1` if sent off, `0` otherwise; bit 3 of field index 4).
+---Represents individual player-level fouls, offsides, and disciplinary card statistics in PES 6.
 local MatchPlayerFouls = {}
 MatchPlayerFouls.__index = MatchPlayerFouls
 
 setmetatable(MatchPlayerFouls, { __index = Data })
 
+---Creates a new `MatchPlayerFouls` instance.
+---@param o? table Optional initial table containing `address`.
+---@return MatchPlayerFouls
 function MatchPlayerFouls:new(o)
     o = o or {}
     setmetatable(o, self)
@@ -3243,14 +3973,20 @@ function MatchPlayerFouls:getSimpleName()
     return "MatchPlayerFouls"
 end
 
+---Reads total fouls committed by the player from field index 1 (ignoring parity bit 2).
+---@return integer
 function MatchPlayerFouls:getFouls()
     return self:readBaseValueIgnoringParity2(1)
 end
 
+---Reads fouls resulting in a direct free kick (field index 2).
+---@return integer
 function MatchPlayerFouls:getDirectFouls()
     return self.address:readFieldByIndex(2)
 end
 
+---Reads fouls resulting in an indirect free kick from field index 3 (stripping the `0x80` bit flag).
+---@return integer
 function MatchPlayerFouls:getIndirectFouls()
     local byte1 = self.address:readFieldByIndex(3)
     if not byte1 then return 0 end
@@ -3262,6 +3998,8 @@ function MatchPlayerFouls:getIndirectFouls()
     end
 end
 
+---Decodes total offside calls against the player across bit-packed bytes at field indices 3 and 4.
+---@return integer
 function MatchPlayerFouls:getOffside()
     local byte1 = self.address:readFieldByIndex(3)
     local byte2 = self.address:readFieldByIndex(4)
@@ -3287,12 +4025,16 @@ function MatchPlayerFouls:getOffside()
     return totalOffsides
 end
 
+---Reads yellow cards received by the player from the upper nibble (`0xF0 >> 4`) of field index 4.
+---@return integer
 function MatchPlayerFouls:getYellowCards()
     local byte1 = self.address:readFieldByIndex(4)
     if not byte1 then return 0 end
     return Bit.rshift(Bit.band(byte1, 0xF0), 4)
 end
 
+---Reads red card status (`1` or `0`) from bit 3 (`lowNibble >= 8`) of field index 4.
+---@return integer
 function MatchPlayerFouls:getRedCards()
     local byte1 = self.address:readFieldByIndex(4)
     if not byte1 then return 0 end
@@ -3308,12 +4050,33 @@ return MatchPlayerFouls
 end
 
 package.preload["MatchPlayerGoalkeeper"] = function(...)
+---@diagnostic disable: duplicate-doc-field
+
 local Data = require("Data")
+
+---@class MatchPlayerGoalkeeper : Data
+---@field address Address Memory address wrapper pointing to the goalkeeper's match statistics struct.
+---@field shotsOnGoalInArea integer Opponent shots on target faced from inside the penalty area.
+---@field shotsOnGoalOutArea integer Opponent shots on target faced from outside the penalty area.
+---@field missedShotsInArea integer Opponent off-target shots faced from inside the penalty area.
+---@field missedShotsOutArea integer Opponent off-target shots faced from outside the penalty area.
+---@field savesInArea integer Saves made against shots taken from inside the penalty area.
+---@field savesOutArea integer Saves made against shots taken from outside the penalty area.
+---@field clearances integer Total ball clearances performed by the goalkeeper.
+---@field goalKicks integer Total goal kicks taken by the goalkeeper.
+---@field shotsOnGoal integer Computed total opponent shots on target faced (`shotsOnGoalInArea + shotsOnGoalOutArea`).
+---@field missedShots integer Computed total opponent off-target shots faced (`missedShotsInArea + missedShotsOutArea`).
+---@field saves integer Computed total saves made (`savesInArea + savesOutArea`).
+---@field opponentShots integer Computed total opponent shots faced (`shotsOnGoal + missedShots`).
+---Represents individual goalkeeper match statistics (saves, shots faced by zone, clearances, and goal kicks) in PES 6.
 local MatchPlayerGoalkeeper = {}
 MatchPlayerGoalkeeper.__index = MatchPlayerGoalkeeper
 
 setmetatable(MatchPlayerGoalkeeper, { __index = Data })
 
+---Creates a new `MatchPlayerGoalkeeper` instance.
+---@param o? table Optional initial table containing `address`.
+---@return MatchPlayerGoalkeeper
 function MatchPlayerGoalkeeper:new(o)
     o = o or {}
     setmetatable(o, self)
@@ -3343,50 +4106,74 @@ function MatchPlayerGoalkeeper:getSimpleName()
     return "MatchPlayerGoalkeeper"
 end
 
+---Reads opponent shots on target faced from inside the penalty box (field index 1).
+---@return integer
 function MatchPlayerGoalkeeper:getShotsOnGoalInArea()
     return self.address:readFieldByIndex(1)
 end
 
+---Reads opponent shots on target faced from outside the penalty box (field index 2).
+---@return integer
 function MatchPlayerGoalkeeper:getShotsOnGoalOutArea()
     return self.address:readFieldByIndex(2)
 end
 
+---Reads opponent missed shots faced from inside the penalty box (field index 3).
+---@return integer
 function MatchPlayerGoalkeeper:getMissedShotsInArea()
     return self.address:readFieldByIndex(3)
 end
 
+---Reads opponent missed shots faced from outside the penalty box (field index 4).
+---@return integer
 function MatchPlayerGoalkeeper:getMissedShotsOutArea()
     return self.address:readFieldByIndex(4)
 end
 
+---Reads saves made against shots from inside the penalty box (field index 5).
+---@return integer
 function MatchPlayerGoalkeeper:getSavesInArea()
     return self.address:readFieldByIndex(5)
 end
 
+---Reads saves made against shots from outside the penalty box (field index 6).
+---@return integer
 function MatchPlayerGoalkeeper:getSavesOutArea()
     return self.address:readFieldByIndex(6)
 end
 
+---Reads total clearances made by the goalkeeper (field index 7).
+---@return integer
 function MatchPlayerGoalkeeper:getClearances()
     return self.address:readFieldByIndex(7)
 end
 
+---Reads total goal kicks taken by the goalkeeper (field index 8).
+---@return integer
 function MatchPlayerGoalkeeper:getGoalKicks()
     return self.address:readFieldByIndex(8)
 end
 
+---Calculates total opponent shots on target faced (`shotsOnGoalInArea + shotsOnGoalOutArea`).
+---@return integer
 function MatchPlayerGoalkeeper:getShotsOnGoal()
     return self:getShotsOnGoalInArea() + self:getShotsOnGoalOutArea()
 end
 
+---Calculates total opponent off-target shots faced (`missedShotsInArea + missedShotsOutArea`).
+---@return integer
 function MatchPlayerGoalkeeper:getMissedShots()
     return self:getMissedShotsInArea() + self:getMissedShotsOutArea()
 end
 
+---Calculates total saves made by the goalkeeper (`savesInArea + savesOutArea`).
+---@return integer
 function MatchPlayerGoalkeeper:getSaves()
     return self:getSavesInArea() + self:getSavesOutArea()
 end
 
+---Calculates total opponent shots faced (`shotsOnGoal + missedShots`).
+---@return integer
 function MatchPlayerGoalkeeper:getOpponentShots()
     return self:getShotsOnGoal() + self:getMissedShots()
 end
@@ -3395,12 +4182,24 @@ return MatchPlayerGoalkeeper
 end
 
 package.preload["MatchPlayerHeatmap"] = function(...)
+---@diagnostic disable: duplicate-doc-field
+
 local Data = require("Data")
+
+---@class MatchPlayerHeatmap : Data
+---@field address Address Memory address wrapper pointing to the player's 18-zone pitch heatmap arrays.
+---@field playZone integer[] 18-zone pitch array representing general movement/play activity zones for the player.
+---@field shotZone integer[] 18-zone pitch array representing shooting locations for the player.
+---@field possessionZone integer[] 18-zone pitch array representing ball possession/touch zones for the player.
+---Represents individual player-level 18-zone pitch heatmaps (play, shot, and possession zones) in PES 6.
 local MatchPlayerHeatmap = {}
 MatchPlayerHeatmap.__index = MatchPlayerHeatmap
 
 setmetatable(MatchPlayerHeatmap, { __index = Data })
 
+---Creates a new `MatchPlayerHeatmap` instance.
+---@param o? table Optional initial table containing `address`.
+---@return MatchPlayerHeatmap
 function MatchPlayerHeatmap:new(o)
     o = o or {}
     setmetatable(o, self)
@@ -3420,18 +4219,36 @@ function MatchPlayerHeatmap:getSimpleName()
     return "MatchPlayerHeatmap"
 end
 
+---Reads the 18-zone general play heatmap array (field index 1).
+---@return integer[]
 function MatchPlayerHeatmap:getPlayZone()
     local address = self.address:addOffsetToAddress(1)
+    if not address then
+        return {}
+    end
+
     return self:getArrayFromAddress(address, 18, 1, 1)
 end
 
+---Reads the 18-zone shooting heatmap array (field index 2).
+---@return integer[]
 function MatchPlayerHeatmap:getShotZone()
     local address = self.address:addOffsetToAddress(2)
+    if not address then
+        return {}
+    end
+
     return self:getArrayFromAddress(address, 18, 1, 1)
 end
 
+---Reads the 18-zone ball possession heatmap array (field index 3).
+---@return integer[]
 function MatchPlayerHeatmap:getPossessionZone()
     local address = self.address:addOffsetToAddress(3)
+    if not address then
+        return {}
+    end
+
     return self:getArrayFromAddress(address, 18, 1, 1)
 end
 
@@ -3439,12 +4256,24 @@ return MatchPlayerHeatmap
 end
 
 package.preload["MatchPlayerPass"] = function(...)
+---@diagnostic disable: duplicate-doc-field
+
 local Data = require("Data")
+
+---@class MatchPlayerPass : Data
+---@field address Address Memory address wrapper pointing to the player's bit-packed passing statistics struct.
+---@field passes integer Total passes attempted by the player.
+---@field crossPasses integer Total crosses attempted by the player.
+---@field successes integer Total completed passes by the player.
+---Represents individual player-level passing statistics (total passes, crosses, and completed passes) in PES 6.
 local MatchPlayerPass = {}
 MatchPlayerPass.__index = MatchPlayerPass
 
 setmetatable(MatchPlayerPass, { __index = Data })
 
+---Creates a new `MatchPlayerPass` instance.
+---@param o? table Optional initial table containing `address`.
+---@return MatchPlayerPass
 function MatchPlayerPass:new(o)
     o = o or {}
     setmetatable(o, self)
@@ -3464,14 +4293,20 @@ function MatchPlayerPass:getSimpleName()
     return "MatchPlayerPass"
 end
 
+---Reads total passes attempted by the player across field indices 1 and 2 (64-step bit pattern).
+---@return integer
 function MatchPlayerPass:getPasses()
     return self:readBaseValueBasedOnPattern64(1, 2)
 end
 
+---Reads total crosses attempted by the player from field index 4 (ignoring parity bit 4).
+---@return integer
 function MatchPlayerPass:getCrossPasses()
     return self:readBaseValueIgnoringParity4(4)
 end
 
+---Reads total completed passes by the player (field index 3).
+---@return integer
 function MatchPlayerPass:getSuccesses()
     return self.address:readFieldByIndex(3)
 end
@@ -3480,12 +4315,22 @@ return MatchPlayerPass
 end
 
 package.preload["MatchPlayerPassesCut"] = function(...)
+---@diagnostic disable: duplicate-doc-field
+
 local Data = require("Data")
+
+---@class MatchPlayerPassesCut : Data
+---@field address Address Memory address wrapper pointing to the player's interceptions statistics struct.
+---@field numberOfPassesCut integer Total opponent passes intercepted by the player.
+---Represents individual player-level pass interception statistics in PES 6.
 local MatchPlayerPassesCut = {}
 MatchPlayerPassesCut.__index = MatchPlayerPassesCut
 
 setmetatable(MatchPlayerPassesCut, { __index = Data })
 
+---Creates a new `MatchPlayerPassesCut` instance.
+---@param o? table Optional initial table containing `address`.
+---@return MatchPlayerPassesCut
 function MatchPlayerPassesCut:new(o)
     o = o or {}
     setmetatable(o, self)
@@ -3503,6 +4348,8 @@ function MatchPlayerPassesCut:getSimpleName()
     return "MatchPlayerPassesCut"
 end
 
+---Reads total opponent passes intercepted by the player (field index 1).
+---@return integer
 function MatchPlayerPassesCut:getNumberOfPassesCut()
     return self.address:readFieldByIndex(1)
 end
@@ -3511,12 +4358,24 @@ return MatchPlayerPassesCut
 end
 
 package.preload["MatchPlayerPerformance"] = function(...)
+---@diagnostic disable: duplicate-doc-field
+
 local Data = require("Data")
+
+---@class MatchPlayerPerformance : Data
+---@field address Address Memory address wrapper pointing to the player's match rating, minutes played, and position bytes.
+---@field classification number Post-match player rating on a `0.0–10.0` scale in `0.5` increments (`0` if the player did not participate / `0xF5`).
+---@field minutes number Total match minutes played by the player (`0` if unused substitute).
+---@field position integer Tactical field position code assigned to the player during the match (upper nibble of field index 2).
+---Represents individual player-level match performance summary (match rating, minutes played, and tactical position) in PES 6.
 local MatchPlayerPerformance = {}
 MatchPlayerPerformance.__index = MatchPlayerPerformance
 
 setmetatable(MatchPlayerPerformance, { __index = Data })
 
+---Creates a new `MatchPlayerPerformance` instance.
+---@param o? table Optional initial table containing `address`.
+---@return MatchPlayerPerformance
 function MatchPlayerPerformance:new(o)
     o = o or {}
     setmetatable(o, self)
@@ -3536,6 +4395,8 @@ function MatchPlayerPerformance:getSimpleName()
     return "MatchPlayerPerformance"
 end
 
+---Decodes the player's match rating (`0.0–10.0` in `0.5` steps) from the lower nibble of field index 1 (`0` if `0xF5`).
+---@return number
 function MatchPlayerPerformance:getClassification()
     local byte1 = self.address:readFieldByIndex(1)
 
@@ -3546,6 +4407,8 @@ function MatchPlayerPerformance:getClassification()
     return (byte1 & 0x0F) / 2
 end
 
+---Decodes total minutes played by the player across bit-packed bytes at field indices 1 and 2 (`0` if unused).
+---@return number
 function MatchPlayerPerformance:getMinutes()
     local byte1 = self.address:readFieldByIndex(1)
     local byte2 = self.address:readFieldByIndex(2)
@@ -3566,6 +4429,8 @@ function MatchPlayerPerformance:getMinutes()
     return value1 + value2
 end
 
+---Reads the player's tactical position code from the upper nibble (`(byte >> 4) & 0x0F`) of field index 2.
+---@return integer
 function MatchPlayerPerformance:getPosition()
     local byte1 = self.address:readFieldByIndex(2)
     return (byte1 >> 4) & 0x0F
@@ -3575,12 +4440,22 @@ return MatchPlayerPerformance
 end
 
 package.preload["MatchPlayerPossessionZone"] = function(...)
+---@diagnostic disable: duplicate-doc-field
+
 local Data = require("Data")
+
+---@class MatchPlayerPossessionZone : Data
+---@field address Address Memory address wrapper pointing to the player's ball possession counter.
+---@field number integer Total ball possession count/touches recorded for the player.
+---Represents individual player-level ball possession count in PES 6.
 local MatchPlayerPossessionZone = {}
 MatchPlayerPossessionZone.__index = MatchPlayerPossessionZone
 
 setmetatable(MatchPlayerPossessionZone, { __index = Data })
 
+---Creates a new `MatchPlayerPossessionZone` instance.
+---@param o? table Optional initial table containing `address`.
+---@return MatchPlayerPossessionZone
 function MatchPlayerPossessionZone:new(o)
     o = o or {}
     setmetatable(o, self)
@@ -3598,6 +4473,8 @@ function MatchPlayerPossessionZone:getSimpleName()
     return "MatchPlayerPossessionZone"
 end
 
+---Reads the player's ball possession count (field index 1).
+---@return integer
 function MatchPlayerPossessionZone:getNumber()
     return self.address:readFieldByIndex(1)
 end
@@ -3606,13 +4483,27 @@ return MatchPlayerPossessionZone
 end
 
 package.preload["MatchPlayerScoreBoard"] = function(...)
+---@diagnostic disable: duplicate-doc-field
+
 local Data = require("Data")
-local MatchScoreBoard = {}
-MatchScoreBoard.__index = MatchScoreBoard
 
-setmetatable(MatchScoreBoard, { __index = Data })
+---@class MatchPlayerScoreBoard : Data
+---@field address Address Memory address wrapper pointing to the player's bit-packed goals and assists struct.
+---@field goals integer Open-play goals scored by the player.
+---@field totalGoals integer Total goals scored by the player across the match.
+---@field penalties integer Penalty kick goals scored by the player.
+---@field foulKick integer Direct free kick goals scored by the player.
+---@field assists integer Total goal assists credited to the player.
+---Represents individual player-level scoring and assist breakdown statistics in PES 6.
+local MatchPlayerScoreBoard = {}
+MatchPlayerScoreBoard.__index = MatchPlayerScoreBoard
 
-function MatchScoreBoard:new(o)
+setmetatable(MatchPlayerScoreBoard, { __index = Data })
+
+---Creates a new `MatchPlayerScoreBoard` instance.
+---@param o? table Optional initial table containing `address`.
+---@return MatchPlayerScoreBoard
+function MatchPlayerScoreBoard:new(o)
     o = o or {}
     setmetatable(o, self)
 
@@ -3620,7 +4511,7 @@ function MatchScoreBoard:new(o)
 end
 
 ---@see Data.setData
-function MatchScoreBoard:setData()
+function MatchPlayerScoreBoard:setData()
     self.goals = self:getGoals()
     self.totalGoals = self:getTotalGoals()
     self.penalties = self:getPenalties()
@@ -3629,40 +4520,66 @@ function MatchScoreBoard:setData()
 end
 
 ---@see Root.getSimpleName
-function MatchScoreBoard:getSimpleName()
-    return "MatchScoreBoard"
+function MatchPlayerScoreBoard:getSimpleName()
+    return "MatchPlayerScoreBoard"
 end
 
-function MatchScoreBoard:getGoals()
+---Reads open-play goals scored by the player from field index 1 (ignoring parity bit).
+---@return integer
+function MatchPlayerScoreBoard:getGoals()
     return self:readBaseValueIgnoringParity(1)
 end
 
-function MatchScoreBoard:getTotalGoals()
+---Reads total goals scored by the player from field index 2 (ignoring parity bit).
+---@return integer
+function MatchPlayerScoreBoard:getTotalGoals()
     return self:readBaseValueIgnoringParity(2)
 end
 
-function MatchScoreBoard:getPenalties()
+---Reads penalty goals scored by the player from field index 3 (ignoring parity bit 8).
+---@return integer
+function MatchPlayerScoreBoard:getPenalties()
     return self:readBaseValueIgnoringParity8(3)
 end
 
-function MatchScoreBoard:getFoulKick()
+---Reads free kick goals scored by the player from field index 4 (ignoring parity bit 2).
+---@return integer
+function MatchPlayerScoreBoard:getFoulKick()
     return self:readBaseValueIgnoringParity2(4)
 end
 
-function MatchScoreBoard:getAssists()
+---Reads total assists credited to the player from field index 5 (ignoring parity bit 4).
+---@return integer
+function MatchPlayerScoreBoard:getAssists()
     return self:readBaseValueIgnoringParity4(5)
 end
 
-return MatchScoreBoard
+return MatchPlayerScoreBoard
 end
 
 package.preload["MatchPlayerShotsOnGoal"] = function(...)
+---@diagnostic disable: duplicate-doc-field
+
 local Data = require("Data")
+
+---@class MatchPlayerShotsOnGoal : Data
+---@field address Address Memory address wrapper pointing to the player's bit-packed shooting statistics struct.
+---@field shots integer Total shot attempts taken by the player.
+---@field shotsOnGoal integer Shots directed on target by the player.
+---@field goalkeeperSaves integer Shots taken by the player saved by the opposing goalkeeper.
+---@field inTheArea integer Shots taken by the player from inside the penalty area.
+---@field header integer Headed shot attempts taken by the player.
+---@field rightFoot integer Right-footed shot attempts taken by the player.
+---@field leftFoot integer Left-footed shot attempts taken by the player.
+---Represents individual player-level shooting breakdown statistics (total, on target, saves, box shots, and body part) in PES 6.
 local MatchPlayerShotsOnGoal = {}
 MatchPlayerShotsOnGoal.__index = MatchPlayerShotsOnGoal
 
 setmetatable(MatchPlayerShotsOnGoal, { __index = Data })
 
+---Creates a new `MatchPlayerShotsOnGoal` instance.
+---@param o? table Optional initial table containing `address`.
+---@return MatchPlayerShotsOnGoal
 function MatchPlayerShotsOnGoal:new(o)
     o = o or {}
     setmetatable(o, self)
@@ -3686,19 +4603,27 @@ function MatchPlayerShotsOnGoal:getSimpleName()
     return "MatchPlayerShotsOnGoal"
 end
 
+---Reads total shots taken by the player from field index 1 (ignoring parity bit).
+---@return integer
 function MatchPlayerShotsOnGoal:getShots()
     return self:readBaseValueIgnoringParity(1)
 end
 
+---Reads shots on target taken by the player from the lower 7 bits (`% 128`) of field index 2.
+---@return integer
 function MatchPlayerShotsOnGoal:getShotsOnGoal()
     local byte1 = self.address:readFieldByIndex(2)
     return byte1 % 128
 end
 
+---Reads opposing goalkeeper saves against the player's shots across field indices 2 and 3 (parity-based bit pattern).
+---@return integer
 function MatchPlayerShotsOnGoal:getGoalkeeperSaves()
     return self:readBaseValueBasedOnParity(2, 3)
 end
 
+---Decodes shots taken by the player from inside the penalty box across bit-packed bytes at field indices 3 and 4.
+---@return integer
 function MatchPlayerShotsOnGoal:getInTheArea()
     local byte2 = self.address:readFieldByIndex(3)
     local byte3 = self.address:readFieldByIndex(4)
@@ -3709,15 +4634,21 @@ function MatchPlayerShotsOnGoal:getInTheArea()
     return (area_loops * 8) + area_pattern
 end
 
+---Reads headed shots taken by the player from the lower 6 bits (`% 64`) of field index 5.
+---@return integer
 function MatchPlayerShotsOnGoal:getHeader()
     local byte1 = self.address:readFieldByIndex(5)
     return byte1 % 64
 end
 
+---Reads right-footed shots taken by the player across field indices 5 and 6 (64-step bit pattern).
+---@return integer
 function MatchPlayerShotsOnGoal:getRightFoot()
     return self:readBaseValueBasedOnPattern64(5, 6)
 end
 
+---Reads left-footed shots taken by the player across field indices 6 and 7 (64-step bit pattern).
+---@return integer
 function MatchPlayerShotsOnGoal:getLeftFoot()
     return self:readBaseValueBasedOnPattern64(6, 7)
 end
@@ -3726,6 +4657,8 @@ return MatchPlayerShotsOnGoal
 end
 
 package.preload["PlayerMatchStats"] = function(...)
+---@diagnostic disable: duplicate-doc-field
+
 local Data = require("Data")
 local Address = require("Address")
 local Math = require("Math")
@@ -3741,11 +4674,31 @@ local MatchPlayerPossessionZone = require("MatchPlayerPossessionZone")
 local MatchPlayerScoreBoard = require("MatchPlayerScoreBoard")
 local MatchPlayerShotsOnGoal = require("MatchPlayerShotsOnGoal")
 local MatchPlayerGoalkeeper = require("MatchPlayerGoalkeeper")
+
+---@class PlayerMatchStats : Data
+---@field baseAddress HexAddress Base hexadecimal memory address for the individual player's match statistics struct.
+---@field isGoalkeeper? boolean Optional flag; when `true`, initializes `matchGoalkeeper` statistics.
+---@field matchGoalkeeper? MatchPlayerGoalkeeper Goalkeeper-specific statistics (only populated when `isGoalkeeper` is `true`).
+---@field matchHeatmap MatchPlayerHeatmap 18-zone pitch heatmaps (play, shot, and possession zones).
+---@field matchPerformance MatchPlayerPerformance Match rating (`0.0–10.0`), minutes played, and tactical position.
+---@field matchCornerKick MatchPlayerCornerKick Corner kick statistics (total, left, right).
+---@field matchDribbling MatchPlayerDribbling Dribbling count and distance covered.
+---@field matchFoulKicks MatchPlayerFoulKicks Free kick breakdown (total, direct, indirect, passes, shots on goal).
+---@field matchFouls MatchPlayerFouls Fouls committed, offsides, yellow cards, and red cards.
+---@field matchPass MatchPlayerPass Passing statistics (total passes, crosses, completed passes).
+---@field matchPassesCut MatchPlayerPassesCut Opponent passes intercepted.
+---@field matchPossessionZone MatchPlayerPossessionZone Individual ball possession counter.
+---@field matchScoreBoard MatchPlayerScoreBoard Scoring and assist breakdown (open-play goals, total goals, penalties, free kicks, assists).
+---@field matchShotsOnGoal MatchPlayerShotsOnGoal Shooting breakdown (total, on target, saves, box shots, body part).
+---Aggregates all individual match performance and statistical sub-schemas for a single player in PES 6.
 local PlayerMatchStats = {}
 PlayerMatchStats.__index = PlayerMatchStats
 
 setmetatable(PlayerMatchStats, { __index = Data })
 
+---Creates a new `PlayerMatchStats` instance and binds all individual player sub-schemas relative to `o.baseAddress`.
+---@param o? table Initial table containing `baseAddress` and optional `isGoalkeeper` boolean.
+---@return PlayerMatchStats
 function PlayerMatchStats:new(o)
     o = o or {}
     setmetatable(o, self)
@@ -3783,16 +4736,26 @@ return PlayerMatchStats
 end
 
 package.preload["TeamIndividualMatchDataList"] = function(...)
+---@diagnostic disable: duplicate-doc-field
+
 local Data = require("Data")
 local Address = require("Address")
 local Substitutions = require("Substitutions")
 local PlayerMatchStats = require("PlayerMatchStats")
 
+---@class TeamIndividualMatchDataList : Data
+---@field baseAddress HexAddress Starting hexadecimal memory address for the team's first player (goalkeeper) individual stats block.
+---@field side "home"|"away" Team side identifier used to query the team's substitution count from `Substitutions`.
+---@field playersMatchStats PlayerMatchStats[] Ordered list of individual player match statistics (`11 + totalSubstitutions` entries, `104-byte` stride per player; index `1` is initialized as goalkeeper).
+---Reads and structures individual match statistics for all participating players (starting XI plus substitutes) of a single team in PES 6.
 local TeamIndividualMatchDataList = {}
 TeamIndividualMatchDataList.__index = TeamIndividualMatchDataList
 
 setmetatable(TeamIndividualMatchDataList, { __index = Data })
 
+---Creates a new `TeamIndividualMatchDataList` instance.
+---@param o? table Optional initial table containing `baseAddress` and `side`.
+---@return TeamIndividualMatchDataList
 function TeamIndividualMatchDataList:new(o)
     o = o or {}
     setmetatable(o, self)
@@ -3812,6 +4775,8 @@ function TeamIndividualMatchDataList:getSimpleName()
     return "TeamIndividualMatchDataList"
 end
 
+---Iterates over all participating players (`11 + totalSubstitutions`, spaced by `104 bytes` each) and builds their `PlayerMatchStats` instances.
+---@return PlayerMatchStats[] arr List of populated `PlayerMatchStats` objects for the team.
 function TeamIndividualMatchDataList:getPlayersMatchStats()
     local totalSubstitutions = 0
 
@@ -3843,15 +4808,18 @@ return TeamIndividualMatchDataList
 end
 
 package.preload["MatchSummaryStats"] = function(...)
+---@diagnostic disable: duplicate-doc-field
+
 local Data = require("Data")
 local Address = require("Address")
 local Math = require("Math")
 local MatchSummaryTeamStats = require("MatchSummaryTeamStats")
 
-local MatchSummaryStats = {
-    home = {},
-    away = {}
-}
+---@class MatchSummaryStats : Data
+---@field home MatchSummaryTeamStats Aggregated match statistics for the home team.
+---@field away MatchSummaryTeamStats Aggregated match statistics for the away team.
+---Aggregated team-level match statistics container (shots, passes, possession, fouls, cards, etc.) for both teams.
+local MatchSummaryStats = {}
 MatchSummaryStats.__index = MatchSummaryStats
 
 setmetatable(MatchSummaryStats, { __index = Data })
@@ -3892,12 +4860,39 @@ return MatchSummaryStats
 end
 
 package.preload["MatchSummaryTeamStats"] = function(...)
+---@diagnostic disable: duplicate-doc-field
+
 local Data = require("Data")
+
+---@class MatchSummaryTeamStats : Data
+---@field address Address Memory address wrapper pointing to the team's match statistics struct.
+---@field side "home"|"away" Team side identifier used to calculate relative stats like ball possession.
+---@field goalsFirstHalf number Goals scored during the first half.
+---@field goalsSecondHalf number Goals scored during the second half.
+---@field goalsFirstExtraTime number Goals scored during the first period of extra time.
+---@field goalsSecondExtraTime number Goals scored during the second period of extra time.
+---@field goalsPenalties number Goals scored during the penalty shootout.
+---@field goalsTotal number Total goals scored across regular and extra time (excludes shootout).
+---@field shots number Total shot attempts taken by the team.
+---@field shotsOnGoal number Shots directed on target.
+---@field penalties number Penalty kicks awarded to the team during the match.
+---@field freeKick number Free kicks awarded to the team.
+---@field cornerKickLeft number Corner kicks taken from the left side.
+---@field cornerKickRight number Corner kicks taken from the right side.
+---@field fouls number Total fouls committed by the team.
+---@field offside number Total offside calls against the team.
+---@field yellowCards number Total yellow cards received by the team.
+---@field redCards number Total red cards received by the team.
+---@field ballPossession number Team ball possession percentage (0 to 100).
+---Represents aggregated match statistics for a single team (home or away) in PES 6.
 local MatchSummaryTeamStats = {}
 MatchSummaryTeamStats.__index = MatchSummaryTeamStats
 
 setmetatable(MatchSummaryTeamStats, { __index = Data })
 
+---Creates a new `MatchSummaryTeamStats` instance.
+---@param o? table Optional initial table containing `address` and `side` fields.
+---@return MatchSummaryTeamStats
 function MatchSummaryTeamStats:new(o)
     o = o or {}
     setmetatable(o, self)
@@ -3931,70 +4926,104 @@ function MatchSummaryTeamStats:getSimpleName()
     return "MatchSummaryTeamStats"
 end
 
+---Reads goals scored in the first half (field index 1).
+---@return number
 function MatchSummaryTeamStats:getGoalsFirstHalf()
     return self.address:readFieldByIndex(1)
 end
 
+---Reads goals scored in the second half (field index 2).
+---@return number
 function MatchSummaryTeamStats:getGoalsSecondHalf()
     return self.address:readFieldByIndex(2)
 end
 
+---Reads goals scored in the first half of extra time (field index 3).
+---@return number
 function MatchSummaryTeamStats:getGoalsFirstExtraTime()
     return self.address:readFieldByIndex(3)
 end
 
+---Reads goals scored in the second half of extra time (field index 4).
+---@return number
 function MatchSummaryTeamStats:getGoalsSecondExtraTime()
     return self.address:readFieldByIndex(4)
 end
 
+---Reads total match goals excluding penalty shootouts (field index 5).
+---@return number
 function MatchSummaryTeamStats:getGoalsTotal()
     return self.address:readFieldByIndex(5)
 end
 
+---Reads goals scored in the penalty shootout (field index 6).
+---@return number
 function MatchSummaryTeamStats:getGoalsPenalties()
     return self.address:readFieldByIndex(6)
 end
 
+---Reads total shots taken (field index 7).
+---@return number
 function MatchSummaryTeamStats:getShots()
     return self.address:readFieldByIndex(7)
 end
 
+---Reads total penalties awarded during open play (field index 8).
+---@return number
 function MatchSummaryTeamStats:getPenalties()
     return self.address:readFieldByIndex(8)
 end
 
+---Reads shots on target (field index 9).
+---@return number
 function MatchSummaryTeamStats:getShotsOnGoal()
     return self.address:readFieldByIndex(9)
 end
 
+---Reads total fouls committed (field index 10).
+---@return number
 function MatchSummaryTeamStats:getFouls()
     return self.address:readFieldByIndex(10)
 end
 
+---Reads total offsides committed (field index 11).
+---@return number
 function MatchSummaryTeamStats:getOffside()
     return self.address:readFieldByIndex(11)
 end
 
+---Reads corner kicks taken from the left side (field index 12).
+---@return number
 function MatchSummaryTeamStats:getCornerKickLeft()
     return self.address:readFieldByIndex(12)
 end
 
+---Reads corner kicks taken from the right side (field index 13).
+---@return number
 function MatchSummaryTeamStats:getCornerKickRight()
     return self.address:readFieldByIndex(13)
 end
 
+---Reads yellow cards received (field index 14).
+---@return number
 function MatchSummaryTeamStats:getYellowCards()
     return self.address:readFieldByIndex(14)
 end
 
+---Reads red cards received (field index 15).
+---@return number
 function MatchSummaryTeamStats:getRedCards()
     return self.address:readFieldByIndex(15)
 end
 
+---Reads free kicks awarded (field index 16).
+---@return number
 function MatchSummaryTeamStats:getFreeKick()
     return self.address:readFieldByIndex(16)
 end
 
+---Calculates ball possession percentage (0-100) from memory address `pes6.exe+CD04BA` based on `self.side`.
+---@return number
 function MatchSummaryTeamStats:getBallPossession()
     local percentage = readByte("pes6.exe+CD04BA") or 0
 
@@ -4008,10 +5037,11 @@ function MatchSummaryTeamStats:getBallPossession()
 end
 
 return MatchSummaryTeamStats
-
 end
 
 -- Entry point
+---@diagnostic disable: duplicate-doc-field
+
 local Data = require("Data")
 local MatchSummaryStats = require("MatchSummaryStats")
 local MatchDetails = require("MatchDetails")
@@ -4020,10 +5050,8 @@ local MatchTeams = require("MatchTeams")
 local MatchPlayers = require("MatchPlayers")
 local MatchStateReader = require("MatchStateReader")
 
----@diagnostic disable: duplicate-doc-field
-
 ---@class GameData : Data
----@field matchSummaryStats MatchSummaryStats Aggregated team-level match statistics (shots, passes, possession, fouls, etc.).
+---@field matchSummaryStats MatchSummaryStats
 ---@field matchDetails MatchDetails Detailed chronological match events (substitutions, goalscorers, cards, etc.).
 ---@field individualMatchData IndividualMatchData Per-player individual match performance and statistics for both teams.
 ---@field matchTeams MatchTeams Home and away team metadata and starting 11 lineups.

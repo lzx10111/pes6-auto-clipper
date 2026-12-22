@@ -31,7 +31,7 @@ Automated goal clip marker and LosslessCut CSV exporter for **Pro Evolution Socc
 
 ### Cheat Engine (`main-ce.lua`)
 
-1. Open Cheat Engine and add `lua-engine-console.lua`, `lua-engine-form.lua`, `pes6_match_data_api.lua`, and `pes6-auto-clipper.lua` to the table files.
+1. Open Cheat Engine and add `lua-engine-console.lua`, `lua-engine-form.lua`, `pes6-match-data-api.lua`, and `pes6-auto-clipper.lua` to the table files.
 2. Run `main-ce.lua` to start AutoClipper.
 3. Follow the same OBS recording and PES 6 pre-match workflow above.
 
@@ -82,7 +82,7 @@ PES6-AutoClipper-v1.2.0/
 └── libs/
     ├── lua-engine-console.lua
     ├── lua-engine-form.lua
-    ├── pes6_match_data_api.lua
+    ├── pes6-match-data-api.lua
     └── pes6-auto-clipper.lua
 ```
 

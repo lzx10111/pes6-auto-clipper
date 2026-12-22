@@ -24,7 +24,7 @@ end)
 local LEF = require("lua-engine-form")
 local luaEC = require("lua-engine-console")
 local autoClipper = require("pes6-auto-clipper")
-local gameApi = require("pes6_match_data_api")
+local gameApi = require("pes6-match-data-api")
 
 LEF.FormFactory:clear()
 
