@@ -74,8 +74,8 @@ Set `preferredTeam` to a team name (for example `Liverpool` or `Tottenham Hotspu
 ## Release Package Layout
 
 ```text
-PES6-AutoClipper-v1.1.0/
-├── LuaRunner.exe
+PES6-AutoClipper-v1.2.0/
+├── pes6-auto-clipper.exe
 ├── lua53.dll
 ├── main.lua
 ├── shim/
@@ -86,4 +86,4 @@ PES6-AutoClipper-v1.1.0/
     └── pes6-auto-clipper.lua
 ```
 
-> **Note:** External bridge binaries (`LuaRunner.exe`, `lua53.dll`), `shim/`, local `config.lua`, and release bundles are excluded from the source repository and packaged in the GitHub Release archive.
+> **Note:** External bridge binaries (`pes6-auto-clipper.exe`, `lua53.dll`), `shim/`, local `config.lua`, and release bundles are excluded from the source repository and packaged in the GitHub Release archive.
