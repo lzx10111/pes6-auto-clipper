@@ -90,7 +90,7 @@ end
 ---@diagnostic disable-next-line: undefined-doc-name
 ---@param sender CETimer
 function AutoClipperEvents:onTmrMemoryReaderTimer(fm, sender)
-    local isGoal, goalSide, goalSlot, goalScorer = MatchMemoryReader:checkGoalScored()
+    local isGoal, goalSide, goalSlot, goalScorer, goalPlayType = MatchMemoryReader:checkGoalScored()
     if isGoal then
         local matchTime, matchPeriod = MatchMemoryReader:readMatchClockAndPeriod()
         local recTime, recSec = MatchMemoryReader:getRecordingTime()
@@ -100,7 +100,7 @@ function AutoClipperEvents:onTmrMemoryReaderTimer(fm, sender)
             teamName = MatchMemoryReader:readTeamName(goalSide),
             playerSlot = goalSlot,
             playerName = goalScorer,
-            playType = "Goal",
+            playType = goalPlayType or "Goal",
             timestamp = MatchMemoryReader:getTimestampMs(),
             matchTime = matchTime,
             matchPeriod = matchPeriod,

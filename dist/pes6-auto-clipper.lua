@@ -980,16 +980,16 @@ local MatchEventDetector = {
     lastAwayGoals = 0
 }
 
----Checks if a goal just happened and resolves official scoring side and scorer name.
+---Checks if a goal event just happened and resolves scoring side, scorer ID, scorer name, and play type ("Goal" or "No Goal").
 ---@param reader MatchMemoryReader
----@return boolean isGoal, string teamSide, integer playerSlot, string playerName
+---@return boolean isGoal, string teamSide, integer playerId, string playerName, string playType
 function MatchEventDetector:checkGoalScored(reader)
     local state = reader:getStateReader()
     if not state or state.inMatch ~= 1 then
         self.goalLogged = false
         self.lastHomeGoals = 0
         self.lastAwayGoals = 0
-        return false, "N/A", -1, "Unknown"
+        return false, "N/A", -1, "Unknown", "N/A"
     end
 
     ---@diagnostic disable-next-line: undefined-global
@@ -997,7 +997,7 @@ function MatchEventDetector:checkGoalScored(reader)
 
     if goalFlag == 0 then
         self.goalLogged = false
-        return false, "N/A", -1, "Unknown"
+        return false, "N/A", -1, "Unknown", "N/A"
     end
 
     if goalFlag == 1 and not self.goalLogged then
@@ -1027,7 +1027,7 @@ function MatchEventDetector:checkGoalScored(reader)
         -- 2. Exact scorer from pes6.exe+37E1281 (1..11 Left pitch side, 12..22 Right pitch side)
         ---@diagnostic disable-next-line: undefined-global
         local scorerByte = readByte("pes6.exe+37E1281") or 0
-        local scorerSide, scorerSlot, scorerName = "N/A", -1, "Unknown"
+        local scorerSide, scorerId, scorerName = "N/A", -1, "Unknown"
         if scorerByte >= 1 and scorerByte <= 22 then
             local isLeftPitch = (scorerByte <= 11)
             local period = state.periodIndicator or 0
@@ -1040,19 +1040,29 @@ function MatchEventDetector:checkGoalScored(reader)
                 scorerSide = isLeftPitch and "Home" or "Away"
             end
 
-            scorerSlot = (isLeftPitch and scorerByte or (scorerByte - 11)) - 1
-            scorerName = reader:readPlayerName(scorerSide, scorerSlot)
+            local lineupSlot = isLeftPitch and scorerByte or (scorerByte - 11)
+            scorerId = reader:readPlayerId(scorerSide, lineupSlot)
+            scorerName = reader:readPlayerName(scorerSide, scorerId)
         end
 
-        -- Append (OG) only if the scorer belongs to the team that conceded the goal
-        if scorerSide ~= "N/A" and scoringSide ~= "N/A" and scorerSide ~= scoringSide and scorerName ~= "Unknown" then
+        local playType = "Goal"
+        local eventSide = scoringSide
+
+        -- goalsTotal updates -62ms before goalFlag, so "N/A" means the goal was disallowed
+        if scoringSide == "N/A" then
+            playType = "No Goal"
+            eventSide = scorerSide
+        end
+
+        -- Append (OG) only when a valid goal was scored by the conceding side
+        if playType == "Goal" and scorerSide ~= "N/A" and scoringSide ~= scorerSide and scorerName ~= "Unknown" then
             scorerName = scorerName .. " (OG)"
         end
 
-        return true, scoringSide, scorerSlot, scorerName
+        return true, eventSide, scorerId, scorerName, playType
     end
 
-    return false, "N/A", -1, "Unknown"
+    return false, "N/A", -1, "Unknown", "N/A"
 end
 
 ---Checks if the replay save menu opened after a goal (`pes6.exe+3662EEF` == 1).
@@ -1162,16 +1172,28 @@ function MatchMemoryReader:readTeamName(teamSide)
     return (team and team.name and team.name ~= "") and team.name or "Unknown"
 end
 
-function MatchMemoryReader:readPlayerName(teamSide, playerSlot)
-    if not self.matchApi or not teamSide or teamSide == "N/A" or playerSlot < 0 then return "Unknown" end
+function MatchMemoryReader:readPlayerId(teamSide, playerSlot)
+    if not self.matchApi or not teamSide or teamSide == "N/A" or playerSlot < 0 then return -1 end
     self:ensureDataLoaded()
-    local player = self.matchApi.matchPlayers:findPlayer(string.lower(teamSide), playerSlot)
+    self.matchApi.matchTeams:setData()
+    local team = self.matchApi.matchTeams[string.lower(teamSide)]
+    local playerId = team.startingLineup[playerSlot]
+    return playerId or -1
+end
+
+function MatchMemoryReader:readPlayerName(teamSide, playerId)
+    if not self.matchApi or not teamSide or teamSide == "N/A" or playerId < 0 then return "Unknown" end
+    self:ensureDataLoaded()
+    local player = self.matchApi.matchPlayers:findPlayer(string.lower(teamSide), playerId)
     return (player and player.name) or "Unknown"
 end
 
+---@return boolean isGoal, string teamSide, integer playerId, string playerName, string playType
 function MatchMemoryReader:checkGoalScored()
-    return MatchEventDetector:checkGoalScored(self)
+    local isGoal, teamSide, playerId, playerName, playType = MatchEventDetector:checkGoalScored(self)
+    return isGoal, teamSide, playerId, playerName, playType
 end
+
 
 function MatchMemoryReader:checkReplaySaveMenuOpened()
     return MatchEventDetector:checkReplaySaveMenuOpened(self)
@@ -1722,7 +1744,7 @@ end
 ---@diagnostic disable-next-line: undefined-doc-name
 ---@param sender CETimer
 function AutoClipperEvents:onTmrMemoryReaderTimer(fm, sender)
-    local isGoal, goalSide, goalSlot, goalScorer = MatchMemoryReader:checkGoalScored()
+    local isGoal, goalSide, goalSlot, goalScorer, goalPlayType = MatchMemoryReader:checkGoalScored()
     if isGoal then
         local matchTime, matchPeriod = MatchMemoryReader:readMatchClockAndPeriod()
         local recTime, recSec = MatchMemoryReader:getRecordingTime()
@@ -1732,7 +1754,7 @@ function AutoClipperEvents:onTmrMemoryReaderTimer(fm, sender)
             teamName = MatchMemoryReader:readTeamName(goalSide),
             playerSlot = goalSlot,
             playerName = goalScorer,
-            playType = "Goal",
+            playType = goalPlayType or "Goal",
             timestamp = MatchMemoryReader:getTimestampMs(),
             matchTime = matchTime,
             matchPeriod = matchPeriod,

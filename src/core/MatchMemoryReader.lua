@@ -69,16 +69,28 @@ function MatchMemoryReader:readTeamName(teamSide)
     return (team and team.name and team.name ~= "") and team.name or "Unknown"
 end
 
-function MatchMemoryReader:readPlayerName(teamSide, playerSlot)
-    if not self.matchApi or not teamSide or teamSide == "N/A" or playerSlot < 0 then return "Unknown" end
+function MatchMemoryReader:readPlayerId(teamSide, playerSlot)
+    if not self.matchApi or not teamSide or teamSide == "N/A" or playerSlot < 0 then return -1 end
     self:ensureDataLoaded()
-    local player = self.matchApi.matchPlayers:findPlayer(string.lower(teamSide), playerSlot)
+    self.matchApi.matchTeams:setData()
+    local team = self.matchApi.matchTeams[string.lower(teamSide)]
+    local playerId = team.startingLineup[playerSlot]
+    return playerId or -1
+end
+
+function MatchMemoryReader:readPlayerName(teamSide, playerId)
+    if not self.matchApi or not teamSide or teamSide == "N/A" or playerId < 0 then return "Unknown" end
+    self:ensureDataLoaded()
+    local player = self.matchApi.matchPlayers:findPlayer(string.lower(teamSide), playerId)
     return (player and player.name) or "Unknown"
 end
 
+---@return boolean isGoal, string teamSide, integer playerId, string playerName, string playType
 function MatchMemoryReader:checkGoalScored()
-    return MatchEventDetector:checkGoalScored(self)
+    local isGoal, teamSide, playerId, playerName, playType = MatchEventDetector:checkGoalScored(self)
+    return isGoal, teamSide, playerId, playerName, playType
 end
+
 
 function MatchMemoryReader:checkReplaySaveMenuOpened()
     return MatchEventDetector:checkReplaySaveMenuOpened(self)

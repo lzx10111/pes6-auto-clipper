@@ -6,6 +6,7 @@ LuaRunner.exe
 
 # Generated outputs and local editor files
 config.lua
+pes6-auto-clipper.exe
 *.csv
 *_history.lua
 *.zip
